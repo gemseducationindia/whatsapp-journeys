@@ -1,0 +1,364 @@
+// GEMS WhatsApp portal. Served by the CRM at /whatsapp; signs in with Reports Hub logins.
+// The login's password opens its private key (logins.json, same as the hub); that key opens this portal's
+// token (sealed in the CRM). Every call goes to the CRM API gems_waj with that token, never with CRM cookies.
+(() => {
+const LOGINS = "https://raw.githubusercontent.com/gemseducationindia/gems-team-productivity/main/logins.json";
+const KEY = "gems-waj-session";
+const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+const enc = (s) => new TextEncoder().encode(s), utf8 = (b) => new TextDecoder().decode(b);
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+const OAEP = { name: "RSA-OAEP", hash: "SHA-256" };
+const n0 = (x) => Number(x || 0).toLocaleString("en-IN");
+const pct = (a, b) => (b ? Math.round((a / b) * 100) + "%" : "–");
+const toast = (m) => { const t = $("#toast"); t.textContent = m; t.classList.add("show"); clearTimeout(t._); t._ = setTimeout(() => t.classList.remove("show"), 3200); };
+const dt = (s) => { if (!s) return ""; const d = new Date(String(s).replace(" ", "T")); return isNaN(d) ? s : d.toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }); };
+const ago = (s) => { if (!s) return ""; const d = new Date(String(s).replace(" ", "T")), m = (Date.now() - d) / 60000; if (m < 60) return Math.max(1, Math.round(m)) + " min"; if (m < 1440) return Math.round(m / 60) + " h"; return d.toLocaleDateString("en-IN", { day: "numeric", month: "short" }); };
+
+let TOKEN = null, ME = null, CFG = null, TPL = [];
+
+async function api(action, data = {}) {
+  const r = await fetch("/api/method/gems_waj", { method: "POST", credentials: "omit", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ action, token: TOKEN, ...data }) });
+  let j = {}; try { j = await r.json(); } catch (e) {}
+  if (j._server_messages) { let m = "Error"; try { m = JSON.parse(JSON.parse(j._server_messages)[0]).message; } catch (e) {} throw new Error(String(m).replace(/<[^>]+>/g, "")); }
+  if (!r.ok) throw new Error(j.exc_type || ("CRM error " + r.status));
+  const m = j.message;
+  if (m && m.error) { if (m.code === 401) { signOut(); } throw new Error(m.error); }
+  return m;
+}
+const safe = (fn) => async (...a) => { try { return await fn(...a); } catch (e) { toast(e.message); } };
+
+// ---------------- sign in ----------------
+async function signIn(user, pass) {
+  const uid = hex(await crypto.subtle.digest("SHA-256", enc("gems-productivity:" + user.trim().toLowerCase()))).slice(0, 32);
+  const L = await (await fetch(LOGINS + "?t=" + Date.now(), { cache: "no-store" })).json();
+  const e = L[uid]; if (!e) throw new Error("Username or password is wrong");
+  let pk;
+  try {
+    const base = await crypto.subtle.importKey("raw", enc(pass), "PBKDF2", false, ["deriveBits"]);
+    const raw = await crypto.subtle.deriveBits({ name: "PBKDF2", salt: b64(e.salt), iterations: e.iter, hash: "SHA-256" }, base, 256);
+    const kek = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["decrypt"]);
+    const kb = b64(e.key);
+    const inner = JSON.parse(utf8(await crypto.subtle.decrypt({ name: "AES-GCM", iv: kb.slice(0, 12) }, kek, kb.slice(12))));
+    pk = await crypto.subtle.importKey("pkcs8", b64(inner.pk), OAEP, false, ["decrypt"]);
+  } catch (err) { throw new Error("Username or password is wrong"); }
+  TOKEN = null;
+  const box = await api("box", { uid });
+  TOKEN = utf8(await crypto.subtle.decrypt({ name: "RSA-OAEP" }, pk, b64(box.sealed)));
+  try { localStorage.setItem(KEY, JSON.stringify({ t: TOKEN, u: user.trim(), exp: Date.now() + 12 * 3600e3 })); } catch (e) {}
+  return user.trim();
+}
+function signOut() { try { localStorage.removeItem(KEY); } catch (e) {} TOKEN = null; $("#app").hidden = true; $("#gate").hidden = false; }
+$("#signin").addEventListener("submit", async (ev) => {
+  ev.preventDefault(); $("#err").textContent = ""; const b = $("#go"); b.disabled = true; b.textContent = "Signing in…";
+  try { const u = await signIn($("#user").value, $("#pass").value); $("#pass").value = ""; await start(u); }
+  catch (e) { $("#err").textContent = e.message; }
+  b.disabled = false; b.textContent = "Sign in";
+});
+$("#signout").addEventListener("click", signOut);
+
+async function start(user) {
+  ME = await api("me"); CFG = ME;
+  $("#gate").hidden = true; $("#app").hidden = false;
+  $("#mename").textContent = user + (ME.role === "admin" ? " · admin" : ME.role === "campus" ? " · " + (ME.scope || []).length + " campus" : "");
+  $$('[data-admin]').forEach((x) => (x.hidden = ME.role !== "admin"));
+  banner();
+  const v = (location.hash || "#dash").slice(1);
+  go(["dash", "inbox", "contacts", "blasts", "journeys", "templates", "settings"].includes(v) ? v : "dash");
+  inboxBadge(); setInterval(inboxBadge, 60000);
+}
+function banner() {
+  const b = $("#banner");
+  if (!ME.switch) { b.hidden = false; b.textContent = "Master switch is OFF: journeys and broadcasts send nothing. Inbox replies and test messages still work."; }
+  else b.hidden = true;
+}
+
+// ---------------- navigation ----------------
+const loaders = {};
+function go(v) {
+  $$("#nav button").forEach((b) => b.classList.toggle("on", b.dataset.v === v));
+  $$("#main > section").forEach((s) => (s.hidden = s.dataset.p !== v));
+  history.replaceState(null, "", "#" + v);
+  (loaders[v] || (() => {}))();
+}
+$("#nav").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) go(b.dataset.v); });
+
+// ---------------- dashboard ----------------
+loaders.dash = safe(async () => {
+  $("#dfresh").textContent = "Loading…";
+  const d = await api("overview", { days: +$("#ddays").value });
+  const by = (t, s) => d.by.filter((x) => x.type === t && (!s || s.includes(x.status))).reduce((a, x) => a + x.n, 0);
+  const sent = by("Outgoing"), dlv = by("Outgoing", ["delivered", "read"]), rd = by("Outgoing", ["read"]), fl = by("Outgoing", ["failed"]), inc = by("Incoming");
+  const cost = d.cats.reduce((a, c) => a + c.n * (c.cat === "MARKETING" ? d.rates.MARKETING : c.cat === "SERVICE" ? 0 : d.rates.UTILITY), 0);
+  const runs = Object.fromEntries(d.runs.map((r) => [r.status, r.n]));
+  $("#kpis").innerHTML = [[n0(sent), "Sent"], [pct(dlv, sent), "Delivered"], [pct(rd, sent), "Read"], [n0(fl), "Failed"], [n0(inc), "Parent replies"], [n0(runs.Active || 0), "Parents in journeys"], ["₹" + n0(Math.round(cost)), "Meta charges (est.)"]]
+    .map(([b, s]) => `<div class="kpi"><b>${esc(b)}</b><span>${esc(s)}</span></div>`).join("");
+  const mx = Math.max(1, ...d.daily.map((x) => Math.max(+x.sent, +x.inc)));
+  $("#chart").innerHTML = d.daily.map((x) => `<div class="col" data-t="${esc(x.d)}\nSent ${x.sent} · read ${x.rd} · failed ${x.fl}\nReplies ${x.inc}"><i style="height:${(x.rd / mx) * 100}%;background:#00A3E0"></i><i style="height:${((x.dlv - x.rd) / mx) * 100}%;background:#9ED8F0"></i><i style="height:${((x.sent - x.dlv - x.fl) / mx) * 100}%;background:#D2D2D7"></i><i style="height:${(x.fl / mx) * 100}%;background:#F1A8A5"></i></div>`).join("") || '<p class="muted">No messages in this period.</p>';
+  $("#chart").insertAdjacentHTML("afterend", $("#chart").nextElementSibling?.classList.contains("legend") ? "" : '<div class="legend"><span style="--c:#00A3E0">Read</span><span style="--c:#9ED8F0">Delivered</span><span style="--c:#D2D2D7">Sent</span><span style="--c:#F1A8A5">Failed</span></div>');
+  const m = d.meta || {};
+  const q = { GREEN: "ok", YELLOW: "warn", RED: "bad" }[m.quality] || "";
+  $("#meta").innerHTML = m.error ? `<p class="muted">Meta did not answer: ${esc(m.error)}</p>` : `<dl class="kv"><dt>Number</dt><dd>${esc(m.phone)}</dd><dt>Display name</dt><dd>${esc(m.name)} <span class="pill">${esc(m.name_status || "")}</span></dd><dt>Quality</dt><dd><span class="pill ${q}">${esc(m.quality)}</span></dd><dt>Daily limit</dt><dd>${esc(String(m.tier || "").replace("TIER_", "").replace("K", ",000"))} new conversations</dd><dt>Throughput</dt><dd>${esc(m.throughput || "")}</dd><dt>Engine</dt><dd>${d.switch ? '<span class="pill ok">On</span>' : '<span class="pill warn">Master switch off</span>'} <span class="small muted">${esc(d.engine_log || "")}</span></dd></dl>`;
+  $("#ttop").innerHTML = "<tr><th>Template</th><th class=num>Sent</th><th class=num>Delivered</th><th class=num>Read</th><th class=num>Failed</th></tr>" + d.top.map((t) => `<tr><td>${esc(String(t.template).replace(/-en$/, ""))}</td><td class=num>${n0(t.sent)}</td><td class=num>${pct(t.dlv, t.sent)}</td><td class=num>${pct(t.rd, t.sent)}</td><td class=num>${n0(t.fl)}</td></tr>`).join("");
+  $("#tcamp").innerHTML = "<tr><th>Campus</th><th class=num>Sent</th><th class=num>Replies</th></tr>" + d.camp.map((c) => `<tr><td>${esc(c.t)}</td><td class=num>${n0(c.sent)}</td><td class=num>${n0(c.inc)}</td></tr>`).join("");
+  $("#dfresh").textContent = "Updated " + new Date().toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
+});
+$("#ddays").addEventListener("change", () => loaders.dash());
+$("#drefresh").addEventListener("click", () => loaders.dash());
+
+// ---------------- inbox ----------------
+let CONVS = [], CUR = null;
+async function inboxBadge() { try { const r = await api("inbox"); CONVS = r; const n = r.filter((c) => c.last_msg && c.last_msg.type === "Incoming" && (Date.now() - new Date(String(c.last_in).replace(" ", "T"))) < 864e5).length; $("#inbadge").textContent = n || ""; } catch (e) {} }
+loaders.inbox = safe(async () => { CONVS = await api("inbox"); renderConvs(); if (CUR) openThread(CUR); });
+function renderConvs() {
+  const q = $("#cvq").value.trim().toLowerCase(), f = $("#cvf").value;
+  const rows = CONVS.filter((c) => (!q || (c.ph + " " + (c.info?.lead_name || "")).toLowerCase().includes(q)) && (!f || (f === "paused" ? c.paused : (Date.now() - new Date(String(c.last_in).replace(" ", "T"))) < 864e5)));
+  $("#convs").innerHTML = rows.map((c) => { const lm = c.last_msg || {}; const waiting = lm.type === "Incoming";
+    return `<div class="conv ${c.ph === CUR ? "sel" : ""}" data-ph="${esc(c.ph)}"><div class="r"><b>${esc(c.info?.lead_name || c.ph)}</b><span class="small muted">${ago(c.last)}</span></div><div class="m">${lm.type === "Outgoing" ? "You: " : ""}${esc(lm.message || (lm.template ? "Template " + String(lm.template).replace(/-en$/, "") : ""))}</div><div style="margin-top:5px;display:flex;gap:5px;flex-wrap:wrap">${c.info ? `<span class="pill">${esc(short(c.info.territory))}</span>` : '<span class="pill">No lead</span>'}${waiting ? '<span class="pill bad">Waiting</span>' : ""}${c.paused ? '<span class="pill warn">Journey paused</span>' : ""}${c.opted_out ? '<span class="pill">Opted out</span>' : ""}</div></div>`; }).join("") || '<p class="muted pad">No conversations.</p>';
+}
+const short = (t) => String(t || "").replace("GEMS Millennium School - ", "GMS ").replace("GEMS School of Excellence - ", "GSE ").replace("GEMS Modern Academy - ", "GMA ");
+$("#cvq").addEventListener("input", renderConvs); $("#cvf").addEventListener("change", renderConvs);
+$("#convs").addEventListener("click", (e) => { const c = e.target.closest("[data-ph]"); if (c) openThread(c.dataset.ph); });
+const openThread = safe(async (ph) => {
+  CUR = ph; renderConvs();
+  const t = await api("thread", { phone: ph });
+  const L = t.lead;
+  $("#chhead").innerHTML = `<b>${esc(L?.lead_name || ph)}</b><span class="muted small">+91 ${esc(ph)}</span><span style="margin-left:auto"></span>${t.window_open ? '<span class="pill ok">Reply window open</span>' : '<span class="pill">Window closed: template only</span>'}`;
+  let last = "";
+  $("#msgs").innerHTML = t.msgs.map((m) => { const d = String(m.creation).slice(0, 10); const day = d !== last ? `<div class="day">${new Date(d).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" })}</div>` : ""; last = d;
+    const who = m.type === "Outgoing" ? (String(m.bulk_message_reference || "").startsWith("waj:") ? "Journey" : String(m.bulk_message_reference || "").startsWith("wab:") ? "Broadcast" : m.owner && m.owner !== "Guest" ? m.owner.split("@")[0] : "") : "";
+    const body = m.message || (m.template ? "📄 " + String(m.template).replace(/-en$/, "") : "[" + (m.content_type || "message") + "]");
+    return day + `<div class="bubble ${m.type === "Outgoing" ? "me" : ""}">${esc(body)}<div class="meta">${esc(who)} ${new Date(String(m.creation).replace(" ", "T")).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })} ${m.type === "Outgoing" ? esc(m.status === "read" ? "✓✓ read" : m.status === "delivered" ? "✓✓" : m.status === "failed" ? "failed" : "✓") : ""}</div></div>`; }).join("");
+  $("#msgs").scrollTop = 1e9;
+  $("#cin").disabled = !t.window_open; $("#cin").placeholder = t.window_open ? "Reply to the parent" : "24-hour window closed: send a template from Broadcasts or a journey";
+  $("#cside").innerHTML = L ? `<h3>${esc(L.lead_name)}</h3><dl class="kv"><dt>Lead</dt><dd><a href="/crm/leads/${esc(L.name)}" target="_blank" rel="noopener">${esc(L.name)} ↗</a></dd><dt>Campus</dt><dd>${esc(short(L.territory))}</dd><dt>Status</dt><dd>${esc(L.status)}</dd><dt>Owner</dt><dd>${esc((L.lead_owner || "").split("@")[0])}</dd><dt>Source</dt><dd>${esc(L.source || "")}</dd></dl>` : `<p class="muted">No CRM lead linked to this number.</p>`;
+  $("#cside").innerHTML += `<h3 style="margin-top:16px">Journeys</h3>` + (t.runs.length ? t.runs.map((r) => `<div class="small" style="margin-bottom:6px">${esc(r.title || r.journey)} <span class="pill ${r.status === "Active" ? "ok" : r.status === "Paused" ? "warn" : ""}">${esc(r.status)}</span></div>`).join("") : '<p class="muted small">Not in any journey.</p>') +
+    `<div style="display:grid;gap:6px;margin-top:14px">${t.runs.some((r) => r.status === "Active") ? '<button class="btn sm" data-act="pause">Pause journeys for this parent</button>' : ""}${t.runs.some((r) => r.status === "Paused") ? '<button class="btn sm" data-act="resume">Resume journeys</button>' : ""}${t.opted_out ? '<span class="pill">Opted out of WhatsApp</span>' : '<button class="btn sm red" data-act="optout">Mark as opted out</button>'}</div>`;
+});
+$("#cside").addEventListener("click", safe(async (e) => { const b = e.target.closest("[data-act]"); if (!b) return; const a = b.dataset.act;
+  if (a === "pause" || a === "resume") await api("pause", { phone: CUR, on: a === "pause" ? 1 : 0 });
+  if (a === "optout") { if (!(await confirmBox("Mark this parent as opted out? Journeys and broadcasts will never message them."))) return; await api("optout", { phone: CUR, on: 1 }); }
+  toast("Saved"); openThread(CUR); }));
+$("#compose").addEventListener("submit", safe(async (e) => { e.preventDefault(); const v = $("#cin").value.trim(); if (!v || !CUR) return; $("#cin").value = ""; await api("reply", { phone: CUR, text: v }); toast("Sent. Any journey for this parent is paused."); openThread(CUR); }));
+
+// ---------------- contacts ----------------
+let cT;
+loaders.contacts = safe(async () => {
+  const r = await api("contacts", { q: $("#cq").value });
+  $("#tcon").innerHTML = "<tr><th>Parent</th><th>Mobile</th><th>Campus</th><th>Status</th><th>Source</th><th class=num>WhatsApp msgs</th><th>Last message</th><th></th></tr>" + r.map((c) => `<tr><td><a href="/crm/leads/${esc(c.name)}" target="_blank" rel="noopener">${esc(c.lead_name || c.name)}</a></td><td>${esc(c.phone10)}</td><td>${esc(short(c.territory))}</td><td>${esc(c.status)}</td><td class="small muted">${esc(c.source || "")}</td><td class=num>${n0(c.wa?.n || 0)}</td><td class="small">${c.wa ? ago(c.wa.last) : ""}</td><td>${c.opted_out ? '<span class="pill">Opted out</span>' : c.wa ? `<button class="btn sm" data-chat="${esc(c.phone10)}">Chat</button>` : ""}</td></tr>`).join("");
+});
+$("#cq").addEventListener("input", () => { clearTimeout(cT); cT = setTimeout(loaders.contacts, 350); });
+$("#tcon").addEventListener("click", (e) => { const b = e.target.closest("[data-chat]"); if (b) { CUR = b.dataset.chat; go("inbox"); } });
+
+// ---------------- templates ----------------
+const FIELDS = [["gems_wa_parent", "Parent name"], ["gems_wa_child", "Child name"], ["gems_wa_grade", "Grade"], ["gems_wa_year", "Academic year"], ["gems_wa_campus", "Campus name"], ["gems_wa_address", "Campus address"], ["gems_wa_map", "Map link"], ["gems_wa_counsellor", "Counsellor"], ["gems_wa_phone", "Counsellor phone"], ["gems_wa_visit", "Visit date/time"], ["gems_wa_callback", "Callback time"], ["gems_wa_fees", "Fees"], ["gems_wa_valid_until", "Offer valid until"], ["gems_wa_docs", "Documents pending"]];
+const fillBody = (body, samples) => esc(body).replace(/\{\{(\d+)\}\}/g, (m, i) => `<span class="var">${esc((samples || [])[i - 1] || "{{" + i + "}}")}</span>`);
+const tplLabel = (t) => t.template_name || String(t.name).replace(/-en$/, "");
+async function loadTpl() { TPL = await api("templates"); return TPL; }
+loaders.templates = safe(async () => {
+  await loadTpl();
+  $("#tgrid").innerHTML = TPL.map((t) => { const st = t.status === "APPROVED" ? "ok" : /REJECT/.test(t.status) ? "bad" : "warn"; const smp = String(t.sample_values || "").split(",");
+    return `<div class="tcard"><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><b style="flex:1">${esc(tplLabel(t))}</b><span class="pill ${st}">${esc(t.status || "")}</span><span class="pill ${t.category === "MARKETING" ? "warn" : ""}">${esc((t.category || "").toLowerCase())}</span></div><div class="phone"><div class="bubble">${t.header ? `<b>${esc(t.header)}</b>\n` : ""}${fillBody(t.template, smp)}${t.footer ? `\n<span class="small muted">${esc(t.footer)}</span>` : ""}${(t.buttons || []).length ? `<div class="btns">${t.buttons.map((b) => esc(b.button_label)).join(" · ")}</div>` : ""}</div></div><div class="small muted">Sent ${n0(t.sent)} · delivered ${pct(t.dlv, t.sent)} · read ${pct(t.rd, t.sent)}${t.last_sent ? " · last " + ago(t.last_sent) : ""}</div>${t.status === "APPROVED" && ME.role !== "campus" ? `<div><button class="btn sm" data-test="${esc(t.name)}">Send test to my number</button></div>` : ""}</div>`; }).join("");
+});
+$("#tsync").addEventListener("click", safe(async () => { const r = await api("template_sync"); toast(`Checked ${r.checked} templates on Meta, ${r.updated} updated`); loaders.templates(); }));
+$("#tgrid").addEventListener("click", safe(async (e) => { const b = e.target.closest("[data-test]"); if (!b) return;
+  const ph = await promptBox("Send a test of this template to which mobile number? It uses the CRM test lead's details.", "10-digit mobile"); if (!ph) return;
+  await api("test", { template: b.dataset.test, phone: ph }); toast("Test sent to " + ph); }));
+$("#newt").addEventListener("click", () => {
+  if (ME.role === "campus") return toast("Ask an admin login to create templates");
+  const f = $("#tform"); f.hidden = !f.hidden; if (f.hidden) return;
+  f.innerHTML = `<div class="form"><h3>New template</h3><div class="row"><div><label>Name (lowercase, _ only)</label><input id="tn" placeholder="gems_open_house_invite"></div><div><label>Category</label><select id="tc"><option value="UTILITY">Utility (₹${CFG.rates.UTILITY}): updates about an enquiry</option><option value="MARKETING">Marketing (₹${CFG.rates.MARKETING}): offers, events, greetings</option></select></div></div>
+  <label>Header (optional)</label><input id="th" maxlength="60">
+  <label>Body: use {{1}}, {{2}}… for details from the CRM lead</label><textarea id="tb" placeholder="Dear {{1}}, thank you for your interest in {{2}}. Our counsellor will call you shortly."></textarea>
+  <div id="tvars"></div><label>Footer (optional)</label><input id="tf" maxlength="60" placeholder="GEMS Education">
+  <label>Buttons (optional, up to 3)</label><div id="tbtns"></div><button class="btn sm" id="tbadd" type="button">+ Add button</button>
+  <h3 style="margin-top:16px">Preview</h3><div class="phone"><div class="bubble" id="tprev"></div></div>
+  <div style="display:flex;gap:8px;margin-top:14px"><button class="btn dark" id="tsubmit" type="button">Submit to Meta</button><button class="btn" type="button" id="tcancel">Cancel</button></div><p class="small muted">Meta usually decides within minutes to a few hours. It rejects bodies that end with a variable.</p></div>`;
+  const vars = () => [...new Set(($("#tb").value.match(/\{\{(\d+)\}\}/g) || []).map((x) => +x.replace(/\D/g, "")))].sort((a, b) => a - b);
+  const draw = () => {
+    const vs = vars(); const keep = $$("#tvars [data-i]").reduce((o, r) => ((o[r.dataset.i] = [$("select", r).value, $("input", r).value]), o), {});
+    $("#tvars").innerHTML = vs.map((i) => `<div class="row" data-i="${i}"><div><label>{{${i}}} comes from</label><select>${FIELDS.map(([k, l]) => `<option value="${k}" ${keep[i]?.[0] === k ? "selected" : ""}>${l}</option>`).join("")}</select></div><div><label>Sample for Meta</label><input value="${esc(keep[i]?.[1] || "")}" placeholder="e.g. Priya Sharma"></div></div>`).join("");
+    prev();
+  };
+  const prev = () => { const s = $$("#tvars [data-i] input").map((x) => x.value); $("#tprev").innerHTML = ($("#th").value ? `<b>${esc($("#th").value)}</b>\n` : "") + fillBody($("#tb").value, s) + ($("#tf").value ? `\n<span class="small muted">${esc($("#tf").value)}</span>` : "") + ($$("#tbtns .row").length ? `<div class="btns">${$$("#tbtns .row").map((r) => esc($("[data-k=text]", r).value || "Button")).join(" · ")}</div>` : ""); };
+  $("#tb").addEventListener("input", draw); ["#th", "#tf"].forEach((s) => $(s).addEventListener("input", prev)); $("#tvars").addEventListener("input", prev); $("#tbtns").addEventListener("input", prev);
+  $("#tbadd").onclick = () => { if ($$("#tbtns .row").length >= 3) return; $("#tbtns").insertAdjacentHTML("beforeend", `<div class="row"><div><label>Type</label><select data-k="type"><option value="reply">Quick reply</option><option value="url">Website link</option><option value="call">Call number</option></select></div><div><label>Button text</label><input data-k="text" maxlength="25"></div><div><label>Link or phone (if needed)</label><input data-k="extra"></div></div>`); prev(); };
+  $("#tcancel").onclick = () => (f.hidden = true);
+  $("#tsubmit").onclick = safe(async () => {
+    const rows = $$("#tvars [data-i]");
+    const tpl = { name: $("#tn").value, category: $("#tc").value, header: $("#th").value, body: $("#tb").value, footer: $("#tf").value,
+      fields: rows.map((r) => $("select", r).value), samples: rows.map((r) => $("input", r).value),
+      buttons: $$("#tbtns .row").map((r) => { const ty = $("[data-k=type]", r).value, x = $("[data-k=extra]", r).value; return { type: ty, text: $("[data-k=text]", r).value, url: ty === "url" ? x : "", phone: ty === "call" ? x : "" }; }) };
+    if (tpl.samples.some((s) => !s.trim())) throw new Error("Give a sample for every variable");
+    if (!(await confirmBox(`Submit "${tpl.name}" to Meta for approval? Nothing is sent to parents.`))) return;
+    const r = await api("template_create", { tpl }); toast("Submitted: " + (r.status || "pending")); f.hidden = true; loaders.templates();
+  });
+});
+
+// ---------------- audience picker (broadcasts + manual journeys) ----------------
+function audienceForm(id) {
+  const terr = CFG.territories || [];
+  return `<div class="form" id="${id}"><label>Campuses</label><div class="chips">${terr.map((t) => `<label><input type="checkbox" data-a="campuses" value="${esc(t)}">${esc(short(t))}</label>`).join("")}</div>
+  <label>Lead status (none = all except Lost/Junk)</label><div class="chips">${CFG.statuses.map((t) => `<label><input type="checkbox" data-a="statuses" value="${esc(t)}">${esc(t)}</label>`).join("")}</div>
+  <div class="row"><div><label>Created from</label><input type="date" data-a="created_from"></div><div><label>Created to</label><input type="date" data-a="created_to"></div><div><label>Leave out source</label><select data-a="skip"><option value='["Physical form"]'>Physical form (bulk imports)</option><option value="[]">Nothing</option></select></div></div></div>`;
+}
+const readAudience = (id) => { const r = $("#" + id), a = { campuses: [], statuses: [] };
+  $$("[data-a=campuses]:checked", r).forEach((x) => a.campuses.push(x.value)); $$("[data-a=statuses]:checked", r).forEach((x) => a.statuses.push(x.value));
+  a.created_from = $("[data-a=created_from]", r).value; a.created_to = $("[data-a=created_to]", r).value; a.skip_sources = JSON.parse($("[data-a=skip]", r).value); return a; };
+
+// ---------------- broadcasts ----------------
+loaders.blasts = safe(async () => {
+  const r = await api("blasts");
+  $("#tbl").innerHTML = "<tr><th>Broadcast</th><th>Template</th><th>Status</th><th>When</th><th class=num>Parents</th><th class=num>Sent</th><th class=num>Delivered</th><th class=num>Read</th><th class=num>Failed</th><th>By</th><th></th></tr>" + r.map((b) => { const l = b.live || {};
+    return `<tr><td><b>${esc(b.title)}</b></td><td class="small">${esc(String(b.template).replace(/-en$/, ""))}</td><td><span class="pill ${b.status === "Done" ? "ok" : b.status === "Sending" ? "c" : b.status === "Cancelled" ? "" : "warn"}">${esc(b.status)}</span></td><td class="small">${b.scheduled_at ? dt(b.scheduled_at) : b.status === "Draft" ? "" : "As soon as possible"}</td><td class=num>${n0(b.total)}</td><td class=num>${n0(l.n || 0)}</td><td class=num>${pct(l.dlv, l.n)}</td><td class=num>${pct(l.rd, l.n)}</td><td class=num>${n0(l.fl || 0)}</td><td class="small muted">${esc(b.created_by_login || "")}</td><td>${b.status === "Draft" && ME.role !== "campus" ? `<button class="btn sm dark" data-sched="${b.name}">Schedule</button> ` : ""}${["Draft", "Scheduled", "Sending"].includes(b.status) ? `<button class="btn sm red" data-cancel="${b.name}">Cancel</button>` : ""}</td></tr>`; }).join("");
+});
+$("#tbl").addEventListener("click", safe(async (e) => { const s = e.target.closest("[data-sched]"), c = e.target.closest("[data-cancel]");
+  if (s) { if (!(await confirmBox("Schedule this broadcast? It starts at the next 10-minute run (9 am-7 pm) once the master switch is on."))) return; await api("blast_status", { name: s.dataset.sched, status: "Scheduled" }); }
+  if (c) { if (!(await confirmBox("Cancel this broadcast? Messages already sent stay sent."))) return; await api("blast_status", { name: c.dataset.cancel, status: "Cancelled" }); }
+  loaders.blasts(); }));
+$("#newblast").addEventListener("click", safe(async () => {
+  const f = $("#blastform"); f.hidden = !f.hidden; if (f.hidden) return;
+  if (!TPL.length) await loadTpl();
+  const ok = TPL.filter((t) => t.status === "APPROVED");
+  f.innerHTML = `<div class="form"><h3>New broadcast</h3><div class="row"><div><label>Name</label><input id="bt" placeholder="Kalyan open house, Jan"></div><div><label>Template (approved)</label><select id="btpl">${ok.map((t) => `<option value="${esc(t.name)}">${esc(tplLabel(t))} · ${esc((t.category || "").toLowerCase())}</option>`).join("")}</select></div><div><label>Send at (blank = as soon as possible)</label><input type="datetime-local" id="bwhen"></div></div>
+  <div class="phone"><div class="bubble" id="bprev"></div></div>${audienceForm("baud")}
+  <div style="display:flex;gap:8px;align-items:center;margin-top:14px;flex-wrap:wrap"><button class="btn" type="button" id="bcount">Count parents</button><span id="bres" class="muted"></span><span style="flex:1"></span><button class="btn" type="button" id="bdraft">Save as draft</button>${ME.role !== "campus" ? '<button class="btn dark" type="button" id="bgo">Schedule broadcast</button>' : ""}</div>
+  <p class="small muted">Leaves out opted-out parents, Lost and Junk leads, and repeat numbers. ${ME.role === "campus" ? "Your broadcast is saved as a draft for an admin to schedule." : ""}</p></div>`;
+  const pv = () => { const t = ok.find((x) => x.name === $("#btpl").value); $("#bprev").innerHTML = t ? fillBody(t.template, String(t.sample_values || "").split(",")) + ((t.buttons || []).length ? `<div class="btns">${t.buttons.map((b) => esc(b.button_label)).join(" · ")}</div>` : "") : ""; };
+  $("#btpl").onchange = pv; pv();
+  $("#bcount").onclick = safe(async () => { $("#bres").textContent = "Counting…"; const r = await api("audience", { audience: readAudience("baud"), template: $("#btpl").value }); $("#bres").textContent = `${n0(r.count)} parents · about ₹${n0(r.cost)} in Meta charges · ` + Object.entries(r.by_campus).map(([k, v]) => short(k) + " " + v).join(", "); });
+  const save = async (confirm) => { const w = $("#bwhen").value; const blast = { title: $("#bt").value, template: $("#btpl").value, audience: readAudience("baud"), scheduled_at: w ? w.replace("T", " ") + ":00" : "", confirm: confirm ? 1 : 0 };
+    if (confirm) { const r = await api("audience", { audience: blast.audience, template: blast.template }); if (!(await confirmBox(`Send "${String(blast.template).replace(/-en$/, "")}" to ${n0(r.count)} parents (about ₹${n0(r.cost)})?${CFG.switch ? "" : " The master switch is off, so it waits until it is switched on."}`))) return; }
+    const r = await api("blast_create", { blast }); toast(`${r.status}: ${n0(r.total)} parents`); f.hidden = true; loaders.blasts(); };
+  $("#bdraft").onclick = safe(() => save(false)); if ($("#bgo")) $("#bgo").onclick = safe(() => save(true));
+}));
+
+// ---------------- journeys ----------------
+const TRIG = { lead_created: "New lead created", lead_status: "Lead status changes to…", deal_status: "Deal status changes to…", call_not_answered: "Calls not answered (count)", inactive_days: "No activity for N days", manual: "Added by hand from an audience" };
+const META = { send: ["Send WhatsApp", "#128C4A"], wait: ["Wait", "#B26A00"], cond: ["If / else", "#0077A8"], task: ["CRM task for owner", "#041E42"], status: ["Set lead status", "#041E42"], note: ["Add note to lead", "#041E42"], handoff: ["Hand to counsellor", "#B0306A"], exit: ["Exit", "#C4302B"] };
+let JS = [], J = null, SEL = null;
+loaders.journeys = safe(async () => {
+  $("#jlist").hidden = false; $("#jedit").hidden = true; $("#jrunsv").hidden = true;
+  JS = await api("journeys");
+  $("#tj").innerHTML = "<tr><th>On</th><th>Journey</th><th>Starts when</th><th>Campuses</th><th class=num>Active</th><th class=num>Goal</th><th class=num>Sent</th><th class=num>Read</th><th class=num>Replied</th><th>Edited by</th></tr>" + JS.map((j, i) => { const c = JSON.parse(j.campuses || "[]"), m = j.msgs || {}, r = j.runs || {};
+    return `<tr class="click" data-j="${i}"><td><button class="sw ${j.enabled ? "on" : ""}" data-sw="${i}" aria-label="On or off"></button></td><td><b>${esc(j.title)}</b></td><td class="small">${esc(TRIG[j.trigger] || j.trigger)}${j.trigger_value ? ": " + esc(j.trigger_value) : ""}</td><td class="small">${c.length ? esc(c.map(short).join(", ")) : "All"}</td><td class=num>${n0(r.Active || 0)}</td><td class=num>${n0(r.Goal || 0)}</td><td class=num>${n0(m.sent || 0)}</td><td class=num>${pct(m.rd, m.sent)}</td><td class=num>${n0(j.replied)}</td><td class="small muted">${esc(j.edited_by || "")}</td></tr>`; }).join("") || "";
+  if (!JS.length) $("#tj").innerHTML += '<tr><td colspan="10" class="muted">No journeys yet. Start one with + New journey.</td></tr>';
+});
+$("#tj").addEventListener("click", safe(async (e) => {
+  const sw = e.target.closest("[data-sw]");
+  if (sw) { e.stopPropagation(); if (ME.role === "campus") return toast("Ask an admin login to switch journeys");
+    const j = JS[sw.dataset.sw]; const on = !j.enabled;
+    if (on && !(await confirmBox(`Switch on "${j.title}"? Parents enter from now on (no backfill).${CFG.switch ? "" : " Nothing sends until the master switch is on."}`))) return;
+    await api("journey_toggle", { name: j.name, on: on ? 1 : 0 }); toast(on ? "Switched on" : "Switched off: parents in it wait"); loaders.journeys(); return; }
+  const tr = e.target.closest("[data-j]"); if (tr) openJourney(JS[tr.dataset.j]);
+}));
+$("#newj").addEventListener("click", () => openJourney({ title: "New journey", trigger: "lead_created", trigger_value: "", campuses: "[]", skip_sources: '["Physical form"]', goal_status: "Visit Scheduled", steps: JSON.stringify([{ type: "send", template: "" }, { type: "wait", amount: 1, unit: "days", until_reply: true }, { type: "cond", check: "status_in", value: "Visit Scheduled,Visit Done", yes: [{ type: "exit" }], no: [{ type: "task", title: "Call parent: no visit booked yet" }] }]) }));
+async function openJourney(j) {
+  if (!TPL.length) await loadTpl();
+  J = { ...j, steps: JSON.parse(j.steps || "[]"), campuses: JSON.parse(j.campuses || "[]"), skip_sources: JSON.parse(j.skip_sources || "[]") };
+  $("#jlist").hidden = true; $("#jedit").hidden = false; $("#jrunsv").hidden = true; $("#jtitle").value = J.title; $("#jruns").hidden = !J.name; SEL = "trigger"; drawFlow();
+}
+$("#jback").addEventListener("click", () => loaders.journeys());
+const nodeAt = (p) => { if (p === "trigger") return null; const [a, b, c] = String(p).split("."); return b ? J.steps[+a][b][+c] : J.steps[+a]; };
+const tplName = (n) => String(n || "choose a template").replace(/-en$/, "");
+const describe = (n) => n.type === "send" ? ["Send " + tplName(n.template), (TPL.find((t) => t.name === n.template)?.category || "").toLowerCase()] : n.type === "wait" ? [`Wait ${n.amount || 1} ${n.unit || "days"}`, n.until_reply ? "or until the parent replies" : ""] : n.type === "cond" ? [{ status_in: "Lead status is " + (n.value || "…"), deal_status_in: "Deal status is " + (n.value || "…"), replied: "Parent replied?" }[n.check] || "Check", ""] : n.type === "task" ? [n.title || "Task", "assigned to the lead owner"] : n.type === "status" ? ["Set status " + (n.value || "…"), ""] : n.type === "note" ? ["Add note", (n.text || "").slice(0, 40)] : n.type === "handoff" ? ["Hand to counsellor", "journey pauses for this parent"] : ["Exit", ""];
+function nodeHTML(n, p) { const [t, d] = describe(n); return `<div class="node ${SEL === p ? "sel" : ""}" data-n="${p}"><div class="k" style="color:${META[n.type][1]}"><span class="dot" style="background:${META[n.type][1]}"></span>${META[n.type][0]}</div><div class="t">${esc(t)}</div><div class="d">${esc(d)}</div></div>`; }
+const plus = (where) => `<div class="ln"></div><button class="add" data-add="${where}" aria-label="Add a step">+</button><div class="ln"></div>`;
+function drawFlow(panel = true) {
+  const c = J.campuses.length ? J.campuses.map(short).join(", ") : "all campuses";
+  let h = `<div class="node ${SEL === "trigger" ? "sel" : ""}" data-n="trigger"><div class="k" style="color:#7A3FD1"><span class="dot" style="background:#7A3FD1"></span>Starts when</div><div class="t">${esc(TRIG[J.trigger])}${J.trigger_value ? ": " + esc(J.trigger_value) : ""}</div><div class="d">${esc(c)}${J.goal_status ? " · goal: " + esc(J.goal_status) : ""}</div></div>`;
+  J.steps.forEach((n, i) => {
+    h += plus("m" + i) + nodeHTML(n, String(i));
+    if (n.type === "cond") { n.yes = n.yes || []; n.no = n.no || [];
+      h += '<div class="ln"></div><div class="branches">' + ["yes", "no"].map((b) => `<div class="branch"><span class="lbl ${b}">${b === "yes" ? "Yes" : "No"}</span>${n[b].map((x, k) => plus(`${i}.${b}.${k}`) + nodeHTML(x, `${i}.${b}.${k}`)).join("")}${plus(`${i}.${b}.${n[b].length}`)}<span class="small muted">${n[b].length && ["exit", "handoff"].includes(n[b][n[b].length - 1].type) ? "" : "then continues below"}</span></div>`).join("") + "</div>";
+    }
+  });
+  h += plus("m" + J.steps.length) + '<span class="small muted">End: the parent leaves the journey</span>';
+  $("#flow").innerHTML = h; if (panel) drawPanel();
+}
+function drawPanel() {
+  const p = $("#panel");
+  if (SEL === "trigger") {
+    p.innerHTML = `<h3>Starts when</h3><label>Trigger</label><select id="pt">${Object.entries(TRIG).map(([k, v]) => `<option value="${k}" ${J.trigger === k ? "selected" : ""}>${v}</option>`).join("")}</select><div id="ptv"></div>
+    <label>Campuses (none = all)</label><div class="chips">${(CFG.territories || []).map((t) => `<label><input type="checkbox" class="pc" value="${esc(t)}" ${J.campuses.includes(t) ? "checked" : ""}>${esc(short(t))}</label>`).join("")}</div>
+    <label>Leave out these sources</label><div class="chips">${CFG.sources.map((t) => `<label><input type="checkbox" class="ps" value="${esc(t)}" ${J.skip_sources.includes(t) ? "checked" : ""}>${esc(t)}</label>`).join("")}</div>
+    <label>Goal: parent leaves when lead status becomes</label><select id="pg"><option value="">No goal</option>${CFG.statuses.map((s) => `<option ${J.goal_status === s ? "selected" : ""}>${esc(s)}</option>`).join("")}</select>
+    <label>Notes</label><input id="pn" value="${esc(J.notes || "")}">
+    ${J.trigger === "manual" && J.name ? `<h3 style="margin-top:16px">Add parents now</h3>${audienceForm("jaud")}<button class="btn dark" id="penrol" style="margin-top:10px">Add matching parents</button>` : ""}
+    <p class="small muted" style="margin-top:12px">Always: Lost/Junk and opted-out parents never enter; a parent is in one journey at a time; sends only 9 am-7 pm; replying STOP opts them out.</p>`;
+    const tv = () => { const t = $("#pt").value; $("#ptv").innerHTML = t === "lead_status" ? `<label>Status</label><select id="pv">${CFG.statuses.map((s) => `<option ${J.trigger_value === s ? "selected" : ""}>${esc(s)}</option>`).join("")}</select>` : t === "deal_status" ? `<label>Deal status</label><select id="pv">${CFG.deal_statuses.map((s) => `<option ${J.trigger_value === s ? "selected" : ""}>${esc(s)}</option>`).join("")}</select>` : t === "call_not_answered" ? `<label>Unanswered calls in 14 days (and never connected)</label><input id="pv" type="number" min="1" value="${esc(J.trigger_value || 2)}">` : t === "inactive_days" ? `<label>Days with no activity</label><input id="pv" type="number" min="1" value="${esc(J.trigger_value || 30)}">` : ""; };
+    tv();
+    p.oninput = p.onchange = (ev) => { J.trigger = $("#pt").value; if (ev.target.id === "pt") tv(); J.trigger_value = $("#pv")?.value || ""; J.campuses = $$(".pc:checked").map((x) => x.value); J.skip_sources = $$(".ps:checked").map((x) => x.value); J.goal_status = $("#pg").value; J.notes = $("#pn").value; redrawCanvas(); };
+    if ($("#penrol")) $("#penrol").onclick = safe(async () => { const r = await api("audience", { audience: readAudience("jaud") }); if (!(await confirmBox(`Add ${n0(r.count)} parents to "${J.title}"?`))) return; const x = await api("journey_enrol", { name: J.name, audience: readAudience("jaud") }); toast(`${x.added} parents added`); });
+    return;
+  }
+  const n = nodeAt(SEL); if (!n) { p.innerHTML = ""; return; }
+  let h = `<h3>${META[n.type][0]}</h3>`;
+  if (n.type === "send") { const ok = TPL.filter((t) => t.status === "APPROVED"); const t = ok.find((x) => x.name === n.template);
+    h += `<label>Template (approved)</label><select data-f="template"><option value="">Choose…</option>${ok.map((x) => `<option value="${esc(x.name)}" ${x.name === n.template ? "selected" : ""}>${esc(tplLabel(x))} · ${esc((x.category || "").toLowerCase())}</option>`).join("")}</select>` + (t ? `<div class="phone"><div class="bubble">${fillBody(t.template, String(t.sample_values || "").split(","))}${(t.buttons || []).length ? `<div class="btns">${t.buttons.map((b) => esc(b.button_label)).join(" · ")}</div>` : ""}</div></div><p class="small muted">₹${t.category === "MARKETING" ? CFG.rates.MARKETING : CFG.rates.UTILITY} per message · details filled from the CRM lead</p>` : ""); }
+  if (n.type === "wait") h += `<label>Wait</label><div style="display:flex;gap:8px"><input data-f="amount" type="number" min="1" value="${esc(n.amount || 1)}" style="width:90px"><select data-f="unit">${["minutes", "hours", "days"].map((u) => `<option ${n.unit === u ? "selected" : ""}>${u}</option>`).join("")}</select></div><label><input type="checkbox" data-f="until_reply" ${n.until_reply ? "checked" : ""} style="width:auto"> Move on early if the parent replies</label>`;
+  if (n.type === "cond") h += `<label>Check</label><select data-f="check"><option value="status_in" ${n.check === "status_in" ? "selected" : ""}>Lead status is one of…</option><option value="deal_status_in" ${n.check === "deal_status_in" ? "selected" : ""}>Deal status is one of…</option><option value="replied" ${n.check === "replied" ? "selected" : ""}>Parent replied since the journey started</option></select>${n.check === "replied" ? "" : `<label>Statuses</label><div class="chips">${(n.check === "deal_status_in" ? CFG.deal_statuses : CFG.statuses).map((s) => `<label><input type="checkbox" class="cv" value="${esc(s)}" ${String(n.value || "").split(",").includes(s) ? "checked" : ""}>${esc(s)}</label>`).join("")}</div>`}`;
+  if (n.type === "task") h += `<label>Task title</label><input data-f="title" value="${esc(n.title || "")}">`;
+  if (n.type === "status") h += `<label>Set lead status to</label><select data-f="value">${CFG.statuses.map((s) => `<option ${n.value === s ? "selected" : ""}>${esc(s)}</option>`).join("")}</select>`;
+  if (n.type === "note") h += `<label>Note</label><textarea data-f="text">${esc(n.text || "")}</textarea>`;
+  h += `<div style="margin-top:16px"><button class="btn sm red" id="pdel">Remove step</button></div>`;
+  p.innerHTML = h;
+  p.oninput = p.onchange = (e) => { const f = e.target.dataset.f; if (f) n[f] = e.target.type === "checkbox" ? e.target.checked : e.target.type === "number" ? +e.target.value : e.target.value; if (e.target.classList.contains("cv")) n.value = $$(".cv:checked").map((x) => x.value).join(","); if (f === "check" || f === "template") drawPanel(); redrawCanvas(); };
+  $("#pdel").onclick = () => { const [a, b, c] = SEL.split("."); if (b) J.steps[+a][b].splice(+c, 1); else J.steps.splice(+a, 1); SEL = "trigger"; drawFlow(); };
+}
+function redrawCanvas() { drawFlow(false); }
+$("#flow").addEventListener("click", (e) => {
+  const nd = e.target.closest("[data-n]"); if (nd) { SEL = nd.dataset.n; drawFlow(); return; }
+  const a = e.target.closest("[data-add]"); if (a) addMenu(a);
+});
+function addMenu(a) {
+  $(".menu")?.remove(); const m = document.createElement("div"); m.className = "menu";
+  const inBranch = !a.dataset.add.startsWith("m");
+  m.innerHTML = Object.keys(META).filter((t) => !(inBranch && t === "cond")).map((t) => `<button data-t="${t}"><span class="dot" style="background:${META[t][1]}"></span>${META[t][0]}</button>`).join("");
+  const r = a.getBoundingClientRect(); m.style.left = r.left + scrollX + 28 + "px"; m.style.top = r.top + scrollY - 8 + "px"; document.body.appendChild(m);
+  m.onclick = (e) => { const b = e.target.closest("[data-t]"); if (!b) return; const t = b.dataset.t;
+    const n = { type: t, ...(t === "wait" ? { amount: 1, unit: "days", until_reply: true } : t === "cond" ? { check: "replied", value: "", yes: [], no: [] } : t === "task" ? { title: "Call parent about WhatsApp reply" } : {}) };
+    const w = a.dataset.add; if (w.startsWith("m")) { J.steps.splice(+w.slice(1), 0, n); SEL = w.slice(1); } else { const [i, br, k] = w.split("."); J.steps[+i][br].splice(+k, 0, n); SEL = w; }
+    m.remove(); drawFlow(); };
+  setTimeout(() => document.addEventListener("click", function h(e) { if (!m.contains(e.target)) { m.remove(); document.removeEventListener("click", h); } }), 0);
+}
+$("#jsave").addEventListener("click", safe(async () => {
+  if (ME.role === "campus") throw new Error("Ask an admin login to edit journeys");
+  J.title = $("#jtitle").value.trim() || "Untitled journey";
+  const bad = []; const walk = (arr) => arr.forEach((n) => { if (n.type === "send" && !n.template) bad.push("a Send step has no template"); if (n.type === "cond") { walk(n.yes || []); walk(n.no || []); } }); walk(J.steps);
+  if (bad.length) throw new Error("Fix first: " + bad[0]);
+  const r = await api("journey_save", { journey: { name: J.name, title: J.title, trigger: J.trigger, trigger_value: J.trigger_value, campuses: J.campuses, skip_sources: J.skip_sources, goal_status: J.goal_status, steps: J.steps, notes: J.notes } });
+  J.name = r.name; $("#jruns").hidden = false; toast("Saved. Switch it on from the Journeys list when ready.");
+}));
+$("#jruns").addEventListener("click", safe(async () => {
+  const r = await api("journey_runs", { name: J.name });
+  $("#jedit").hidden = true; $("#jrunsv").hidden = false; $("#jrt").textContent = "Parents in " + J.title;
+  $("#tjr").innerHTML = "<tr><th>Parent</th><th>Campus</th><th>Status</th><th>Step</th><th>Next action</th><th>Started</th><th>Log</th></tr>" + r.map((x) => `<tr><td><a href="/crm/leads/${esc(x.lead)}" target="_blank" rel="noopener">${esc(x.lead_name || x.lead)}</a><div class="small muted">${esc(x.phone)}</div></td><td class="small">${esc(short(x.campus))}</td><td><span class="pill ${x.status === "Active" ? "ok" : x.status === "Goal" ? "c" : x.status === "Failed" ? "bad" : ""}">${esc(x.status)}</span></td><td>${esc(x.pointer)}</td><td class="small">${x.status === "Active" ? dt(x.next_at) : ""}</td><td class="small">${dt(x.started_at)}</td><td class="small muted" style="white-space:pre-line;max-width:320px">${esc((x.log || "").trim().split("\n").slice(-3).join("\n"))}</td></tr>`).join("") || '<tr><td class="muted">Nobody yet.</td></tr>';
+}));
+$("#jrback").addEventListener("click", () => { $("#jrunsv").hidden = true; $("#jedit").hidden = false; });
+
+// ---------------- settings ----------------
+loaders.settings = safe(async () => {
+  const s = await api("settings"); const adm = ME.role === "admin";
+  $("#sett").innerHTML = `<div class="form"><div style="display:flex;align-items:center;gap:12px"><button class="sw ${s.master_switch ? "on" : ""}" id="msw" ${adm ? "" : "disabled"} aria-label="Master switch"></button><div><b>Master switch</b><div class="small muted">Off = journeys and broadcasts send nothing. Inbox replies and tests still work.</div></div></div>
+  <div class="row"><div><label>Send from (hour, IST)</label><input type="number" id="ss" value="${s.send_start}" ${adm ? "" : "disabled"}></div><div><label>Send until (hour, IST)</label><input type="number" id="se" value="${s.send_end}" ${adm ? "" : "disabled"}></div><div><label>Journey messages per parent per day (0 = no limit)</label><input type="number" id="sc" value="${s.daily_cap}" ${adm ? "" : "disabled"}></div><div><label>Sends per 10-minute run (batch size)</label><input type="number" id="sb" value="${s.per_run}" ${adm ? "" : "disabled"}></div></div>
+  ${adm ? '<button class="btn dark" id="ssave" style="margin-top:12px">Save</button>' : '<p class="small muted">Only admin logins can change these.</p>'}
+  <p class="small muted" style="margin-top:14px">Engine: runs every 10 minutes, 9 am-7 pm. Last run ${s.last_engine ? dt(s.last_engine) : "never"}. ${esc(s.engine_log || "")}<br>Opted-out parents: ${n0(s.optouts)}</p>
+  ${s.access && s.access.length ? `<h3 style="margin-top:16px">Logins with access</h3><table><tr><th>Login</th><th>Role</th><th>Last used</th></tr>${s.access.map((a) => `<tr><td>${esc(a.label)}</td><td>${esc(a.role)}</td><td class="small">${a.last_seen ? dt(a.last_seen) : "never"}</td></tr>`).join("")}</table>` : ""}</div>`;
+  if (!adm) return;
+  $("#msw").onclick = safe(async () => { const on = !s.master_switch; if (!(await confirmBox(on ? "Turn the master switch ON? Switched-on journeys and scheduled broadcasts will start sending at the next run." : "Turn the master switch OFF? All automatic sending stops at once."))) return; await api("settings", { set: { master_switch: on ? 1 : 0 } }); ME.switch = CFG.switch = on ? 1 : 0; banner(); loaders.settings(); });
+  $("#ssave").onclick = safe(async () => { await api("settings", { set: { send_start: +$("#ss").value, send_end: +$("#se").value, daily_cap: +$("#sc").value, per_run: +$("#sb").value } }); toast("Saved"); });
+});
+
+// ---------------- dialogs ----------------
+function confirmBox(text) { return new Promise((res) => { $("#mbox").innerHTML = `<p style="margin:0">${esc(text)}</p><div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" data-r="0">Cancel</button><button class="btn dark" data-r="1">Yes, go ahead</button></div>`; $("#modal").hidden = false; $("#mbox").onclick = (e) => { const b = e.target.closest("[data-r]"); if (b) { $("#modal").hidden = true; res(b.dataset.r === "1"); } }; }); }
+function promptBox(text, ph) { return new Promise((res) => { $("#mbox").innerHTML = `<p style="margin:0">${esc(text)}</p><input id="pin" placeholder="${esc(ph)}" style="border:1px solid #D2D2D7;border-radius:9px;padding:9px 11px;font-size:16px"><div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" data-r="0">Cancel</button><button class="btn dark" data-r="1">Send</button></div>`; $("#modal").hidden = false; $("#pin").focus(); $("#mbox").onclick = (e) => { const b = e.target.closest("[data-r]"); if (b) { $("#modal").hidden = true; res(b.dataset.r === "1" ? $("#pin").value.trim() : ""); } }; }); }
+
+// ---------------- resume a session ----------------
+(async () => {
+  let s = null; try { s = JSON.parse(localStorage.getItem(KEY)); } catch (e) {}
+  if (s && s.t && s.exp > Date.now()) { TOKEN = s.t; try { await start(s.u); return; } catch (e) { signOut(); } }
+  $("#gate").hidden = false; $("#user").focus();
+})();
+})();
