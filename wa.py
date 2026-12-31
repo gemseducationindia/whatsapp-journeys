@@ -1048,9 +1048,13 @@ def lg_run(st):
             if not st["lg_leads"][key]["pushed"]: st["lg_leads"][key]["answers"] = dict(sess["ans"])
         if by_engine and f.get("on") and ph not in st["optouts"] and parse(m0["creation"]) >= t - timedelta(hours=23):
             # answer each message once, oldest first, by replaying up to it
+            outs_crm = sorted((m.get("creation") or "") for m in st["msgs"].values()
+                              if m["type"] == "Outgoing" and str(m.get("bulk_message_reference") or "").startswith("wal:") and msg_phone(m) == ph)
             for n in range(len(incs) + 1):
                 mk = incs[n - 1]["name"] if n else m0["name"]
                 if mk in done: continue
+                mc = st["msgs"].get(mk, {}).get("creation") or ""
+                if any(c >= mc for c in outs_crm): done[mk] = fmt(t); continue   # the CRM chat script already answered it
                 outs = lg_replay(f, incs[:n])[1] if n else lg_step(f, {"ans": {}, "path": [], "at": ""}, None)[0]
                 for o in outs:
                     try: lg_send(st, ph, o, f, pl.get(ph)); sent += 1
