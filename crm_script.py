@@ -6,9 +6,6 @@ core = src[src.index("# ==== chat core"):src.index("# ==== end of chat core ====
 body = '''
 # ---- GEMS WhatsApp chat journeys: instant replies (built by crm_script.py, do not edit here) ----
 # Cheap exit for every message that is not part of a chat journey: no web call, no extra query.
-LG_ONLY = []   # while testing: only these numbers get replies (empty = everyone)
-
-
 def lg_crm_reply(doc):
     if doc.type != "Incoming" or not doc.get("from"): return
     ph = "".join([ch for ch in str(doc.get("from")) if ch.isdigit()])[-10:]
@@ -59,5 +56,11 @@ try:
 except Exception:
     frappe.log_error("GEMS chat journeys reply failed")
 '''
-open("crm/chat-replies.py", "w", encoding="utf-8").write("# GEMS WhatsApp chat journeys: instant replies. Server Script: DocType Event, WhatsApp Message, After Insert.\n" + core + body)
-print("crm/chat-replies.py", len(core + body), "chars")
+# Frappe runs Server Scripts with separate globals and locals, so top-level names are not visible inside functions.
+# Everything therefore lives inside one function (nested functions see each other through the enclosing scope).
+head, tail = body.split("\ntry:\n")
+inner = core + head.replace("def lg_crm_reply(doc):", "def lg_crm_reply(doc):", 1) + "\nlg_crm_reply(doc)\n"
+inner = "\n".join(("    " + ln) if ln.strip() else "" for ln in inner.split("\n"))
+out = "# GEMS WhatsApp chat journeys: instant replies. Server Script: DocType Event, WhatsApp Message, After Insert.\nLG_ONLY = []   # while testing: only these numbers get replies (empty = everyone)\n\n\ndef lg_main(doc, LG_ONLY):\n" + inner + "\n\ntry:\n    lg_main(doc, LG_ONLY)\nexcept Exception:\n    frappe.log_error(\"GEMS chat journeys reply failed\")\n"
+open("crm/chat-replies.py", "w", encoding="utf-8").write(out)
+print("built crm/chat-replies.py")
