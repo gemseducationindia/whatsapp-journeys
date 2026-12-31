@@ -16,7 +16,7 @@ def lg_crm_reply(doc):
         busy = frappe.get_all("WhatsApp Message", filters={"type": "Outgoing", "to": ["like", "%" + ph], "creation": [">=", since],
                               "bulk_message_reference": ["like", "wal:%"]}, fields=["name"], limit_page_length=1)
         if not busy: return
-    cfg = frappe.make_get_request("https://gemseducationindia.github.io/whatsapp-journeys/chat.json")
+    cfg = frappe.make_get_request("https://gemseducationindia.github.io/whatsapp-journeys/chat.json?m=" + str(frappe.utils.now_datetime())[:16].replace(" ", "T"))
     if isinstance(cfg, str): cfg = json.loads(cfg)
     js = {}
     for j in cfg.get("journeys") or []: js[j["code"]] = j
