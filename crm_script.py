@@ -6,10 +6,13 @@ core = src[src.index("# ==== chat core"):src.index("# ==== end of chat core ====
 body = '''
 # ---- GEMS WhatsApp chat journeys: instant replies (built by crm_script.py, do not edit here) ----
 # Cheap exit for every message that is not part of a chat journey: no web call, no extra query.
+LG_ONLY = []   # while testing: only these numbers get replies (empty = everyone)
+
+
 def lg_crm_reply(doc):
     if doc.type != "Incoming" or not doc.get("from"): return
     ph = "".join([ch for ch in str(doc.get("from")) if ch.isdigit()])[-10:]
-    if len(ph) < 10: return
+    if len(ph) < 10 or (LG_ONLY and ph not in LG_ONLY): return
     since = str(frappe.utils.add_to_date(frappe.utils.now_datetime(), hours=-23))[:19]
     text = str(doc.message or "")
     if "CODE" not in text.upper():
