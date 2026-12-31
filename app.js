@@ -556,7 +556,7 @@ function lgStep(j, sess, inc) {
   const out = [], ev = [];
   const fill = (t) => keys.reduce((a, k) => a.split("{" + k + "}").join(String(sess.ans[k] || "")), String(t || "")).replace(/  /g, " ").replace(/ !/g, "!").replace(/ ,/g, ",");
   const emit = (s, extra) => { let b = fill(s.text); if (extra) b = extra + "\n\n" + b; b = b.trim();
-    if (s.type === "pick") out.push({ text: b || "Please choose:", opts: s.opts.map((o, i) => ({ id: s.id + "." + i, title: o.t })) }); else if (b) out.push({ text: b }); };
+    if (s.type === "pick") out.push({ text: b || "Please choose:", opts: s.opts.map((o) => ({ id: o.t, title: o.t })) }); else if (b) out.push({ text: b }); };
   const go = (sid) => { let n = 0;
     while (sid && steps[sid] && n++ < 25) { const s = steps[sid]; sess.at = sid; if (!sess.path.includes(sid)) sess.path.push(sid); emit(s, "");
       if (s.type === "ask" || s.type === "pick") return;

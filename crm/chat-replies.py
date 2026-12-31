@@ -55,7 +55,7 @@ def lg_main(doc, LG_ONLY):
         if s["type"] == "pick":
             opts = []
             for i in range(len(s["opts"])):
-                opts.append({"id": s["id"] + "." + str(i), "title": s["opts"][i]["t"]})
+                opts.append({"id": s["opts"][i]["t"], "title": s["opts"][i]["t"]})   # id = the button text, so the CRM chat shows what the parent tapped
             out.append({"text": body or "Please choose:", "opts": opts})
         elif body:
             out.append({"text": body})
