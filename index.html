@@ -2,42 +2,45 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>GEMS WhatsApp</title><meta name="robots" content="noindex">
 <link rel="icon" type="image/png" href="favicon.png"><link rel="apple-touch-icon" href="logo.png">
-<link rel="stylesheet" href="app.css?v=20261231b"></head>
+<link rel="stylesheet" href="app.css?v=20261231d"></head>
 <body>
 <div id="waj">
-<section id="gate">
+<div id="splash"><img src="logo.png" alt=""><div class="dotspin"></div><p>Signing you in…</p></div>
+<section id="gate" hidden>
   <form id="signin" class="signin" autocomplete="on">
-    
+    <div class="logo big"><img src="logo.png" alt="">GEMS Education</div>
     <h1>WhatsApp</h1>
     <p>Sign in with your GEMS Reports Hub login.</p>
     <div class="fields"><input id="user" name="username" placeholder="Username" autocomplete="username" required><input id="pass" name="password" type="password" placeholder="Password" autocomplete="current-password" required></div>
     <button class="btn-primary" id="go">Sign in</button>
     <p class="err" id="err"></p>
+    <p class="note">One sign-in for the Reports Hub, dashboards and this page.</p>
   </form>
 </section>
 
 <section id="app" hidden>
-  <aside class="side">
-    <div class="brand"><span class="dotw"></span>GEMS WhatsApp</div>
-    <nav id="nav">
-      <button data-v="dash" class="on">Dashboard</button>
-      <button data-v="inbox">Inbox <b id="inbadge"></b></button>
-      <button data-v="contacts">Contacts</button>
-      <button data-v="blasts">WhatsApp blast</button>
-      <button data-v="journeys">Journeys</button>
-      <button data-v="templates">Templates</button>
-      <button data-v="settings">Settings</button>
-      <button data-v="usage" data-admin hidden>Usage</button>
-    </nav>
-    <div class="me"><span id="mename"></span><button class="link" id="signout">Sign out</button></div>
-  </aside>
+  <header class="top">
+    <div class="wrap nav">
+      <span class="logo"><img src="logo.png" alt="">GEMS WhatsApp</span>
+      <div class="who"><span class="name" id="mename"></span><button class="link" id="signout">Sign out</button></div>
+    </div>
+    <div class="wrap"><nav class="tabs" id="nav">
+      <button class="tab" data-v="dash">Dashboard</button>
+      <button class="tab" data-v="inbox">Inbox<b id="inbadge"></b></button>
+      <button class="tab" data-v="blasts">WhatsApp blast</button>
+      <button class="tab" data-v="journeys">Journeys</button>
+      <button class="tab" data-v="templates">Templates</button>
+      <button class="tab" data-v="settings" data-admin hidden>Settings</button>
+      <button class="tab" data-v="usage" data-admin hidden>Usage</button>
+    </nav></div>
+  </header>
   <main id="main">
     <div class="banner" id="banner" hidden></div>
 
     <!-- DASHBOARD -->
     <section data-p="dash">
       <div class="head"><div><h2>Dashboard</h2><p class="sub">Live from the CRM and Meta. <span id="dfresh"></span></p></div>
-        <div class="sp"><select id="ddays" class="btn"><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option></select><button class="btn" id="drefresh">Refresh</button></div></div>
+        <div class="sp"><div class="periods" id="ddays"><button class="pp" data-d="7">7 days</button><button class="pp on" data-d="30">30 days</button><button class="pp" data-d="90">90 days</button></div><button class="btn" id="drefresh">Refresh</button></div></div>
       <div class="kpis" id="kpis"></div>
       <div class="grid2">
         <div class="card pad"><h3>Messages per day</h3><div id="chart" class="chart"></div></div>
@@ -52,18 +55,11 @@
     <!-- INBOX -->
     <section data-p="inbox" hidden>
       <div class="inbox card">
-        <div class="convs"><div class="cvhead"><input id="cvq" placeholder="Search name or number"><select id="cvf"><option value="">All</option><option value="open">Replied in last 24 h</option><option value="paused">Journey paused</option></select></div><div id="convs"></div></div>
+        <div class="convs"><div class="cvhead"><input id="cvq" type="search" placeholder="Search name or number"><div class="periods sm" id="cvf"><button class="pp on" data-f="">All</button><button class="pp" data-f="unread">Unread</button><button class="pp" data-f="open">Last 24 h</button><button class="pp" data-f="paused">Paused</button></div></div><div id="convs"></div></div>
         <div class="chat"><div class="chathead" id="chhead"><span class="muted">Pick a conversation</span></div><div class="msgs" id="msgs"></div>
           <form class="compose" id="compose"><input id="cin" placeholder="Reply (free within 24 h of the parent's last message)" autocomplete="off"><button class="btn dark">Send</button></form></div>
         <div class="cside" id="cside"></div>
       </div>
-    </section>
-
-    <!-- CONTACTS -->
-    <section data-p="contacts" hidden>
-      <div class="head"><div><h2>Contacts</h2><p class="sub">CRM leads with their WhatsApp history. Opted-out parents are never messaged.</p></div>
-        <div class="sp"><input id="cq" class="btn" placeholder="Search name, number or lead ID"></div></div>
-      <div class="card scroll"><table id="tcon"></table></div>
     </section>
 
     <!-- BROADCASTS -->
@@ -94,15 +90,19 @@
       <div class="head"><div><h2>Templates</h2><p class="sub">Meta templates in the CRM. New ones go to Meta for approval as soon as you submit.</p></div>
         <div class="sp"><button class="btn" id="tsync">Refresh status from Meta</button><button class="btn dark" id="newt">+ New template</button></div></div>
       <div class="card pad" id="tform" hidden></div>
+      <div class="toolbar"><input id="tq" type="search" class="search" placeholder="Search templates"><div class="periods" id="tst"></div><div class="periods" id="tcat"><button class="pp on" data-c="">All types</button><button class="pp" data-c="UTILITY">Utility</button><button class="pp" data-c="MARKETING">Marketing</button></div></div>
       <div class="tgrid" id="tgrid"></div>
     </section>
 
     <!-- SETTINGS -->
     <section data-p="usage" hidden>
-      <div class="head"><div><h2>Usage</h2><p class="sub">Who signed in, when they were active and what they did, with IP and rough place. Admin logins only.</p></div>
-        <div class="sp"><select id="uwho"><option value="">Everyone</option></select> <select id="udays"><option value="1">Today</option><option value="7" selected>Last 7 days</option><option value="30">Last 30 days</option><option value="60">Last 60 days</option></select> <select id="ukind"><option value="">All activity</option><option value="action">Changes only</option><option value="signin">Sign-ins only</option></select></div></div>
-      <div class="card"><table id="usum"></table></div>
-      <div class="card" style="margin-top:14px"><table id="ulog"></table></div>
+      <div class="head"><div><h2>Usage</h2><p class="sub">Who signed in, how long they were active and what they changed, with IP and rough place.</p></div></div>
+      <div class="toolbar"><div class="periods" id="udays"><button class="pp" data-d="1">Today</button><button class="pp on" data-d="7">7 days</button><button class="pp" data-d="30">30 days</button><button class="pp" data-d="60">60 days</button></div>
+        <div class="periods" id="ukind"><button class="pp on" data-k="">All activity</button><button class="pp" data-k="signin">Sign-ins</button><button class="pp" data-k="action">Changes</button></div>
+        <label class="selectw"><span>Person</span><select id="uwho"><option value="">Everyone</option></select></label></div>
+      <div class="kpis" id="ukpi"></div>
+      <div class="card"><h3 class="th">People</h3><div class="scroll"><table id="usum"></table></div></div>
+      <div class="card"><h3 class="th">Activity log</h3><div class="scroll"><table id="ulog"></table></div></div>
     </section>
     <section data-p="settings" hidden>
       <div class="head"><div><h2>Settings</h2><p class="sub">Safety controls for journeys and WhatsApp blasts.</p></div></div>
@@ -114,5 +114,5 @@
 <div class="toast" id="toast"></div>
 </div>
 
-<script src="app.js?v=20261231b"></script>
+<script src="app.js?v=20261231d"></script>
 </body></html>

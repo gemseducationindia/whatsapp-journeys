@@ -524,6 +524,10 @@ def engine(st):
 _LC = {}
 
 
+def person_of(email):   # same hash as the hub's counsellor logins (logins.py person_id)
+    return hashlib.sha256(("gems-productivity:person:" + str(email or "").split("@")[0].strip().lower()).encode()).hexdigest()[:16] if email else ""
+
+
 def logins_cache():
     if "v" not in _LC: _LC["v"] = logins()
     return _LC["v"]
@@ -535,8 +539,11 @@ def logins():
     out = {}
     for u, e in L.items():
         c = e.get("campuses")
-        if not e.get("pub") or e.get("service") or c == "counsellor": continue
-        if e.get("admin"): v = {"role": "admin", "all": True, "terrs": []}
+        if not e.get("pub") or e.get("service"): continue
+        if c == "counsellor":
+            if not e.get("person"): continue
+            v = {"role": "counsellor", "all": False, "terrs": [], "person": e["person"]}   # sees only chats of leads they own
+        elif e.get("admin"): v = {"role": "admin", "all": True, "terrs": []}
         elif c == "all" or (c == "central" and e.get("manager")): v = {"role": "all", "all": True, "terrs": []}
         elif isinstance(c, list) and c: v = {"role": "campus", "all": False, "terrs": sorted(c)}
         else: continue
@@ -555,7 +562,7 @@ def views(st, who):
     out = {}
     scopes = {"all": None}
     for u, v in who.items():
-        if not v["all"]: scopes["|".join(v["terrs"])] = v["terrs"]
+        if not v["all"] and v["role"] != "counsellor": scopes["|".join(v["terrs"])] = v["terrs"]
     allterrs = sorted({l[2] for l in st["leads"].values() if l[2]})
     for key, terrs in scopes.items():
         ok = (lambda tr: True) if terrs is None else (lambda tr, T=set(terrs): tr in T)
@@ -651,7 +658,12 @@ def views(st, who):
             pr = [r for r in runs if r["phone"] == ph]
             info = {"lead_name": l["lead_name"], "territory": l["territory"]} if l else None
             last = mm[-1]
-            inbox.append({"ph": ph, "last": last["creation"], "last_in": ins[-1] if ins else "", "info": info,
+            unread = 0
+            for m in reversed(mm):
+                if m["type"] != "Incoming": break
+                unread += 1
+            inbox.append({"ph": ph, "last": last["creation"], "last_in": ins[-1] if ins else "", "info": info, "unread": unread,
+                          "owner": person_of(l["lead_owner"]) if l else "",
                           "last_msg": {k: last.get(k) for k in ("type", "message", "template")},
                           "paused": int(any(r["status"] == "Paused" for r in pr)), "opted_out": int(ph in st["optouts"])})
             threads[ph] = {"msgs": [{k: m.get(k) for k in ("type", "message", "template", "creation", "status", "bulk_message_reference", "owner", "content_type")} for m in mm[-40:]],
@@ -685,6 +697,14 @@ def views(st, who):
                     "overview": ov, "runs_by_status": [{"status": k, "n": n} for k, n in rstat.items()], "meta": st.get("meta", {}),
                     "templates": tpls, "journeys": js, "journey_runs": jruns, "blasts": bl, "inbox": inbox, "threads": threads, "contacts": contacts,
                     "audience": [[a, b, c, d, n] for (a, b, c, d), n in agg.items()], "optouts": len(st["optouts"]), "done": st["done"]}
+    # counsellor logins: only the chats of leads they own, nothing else
+    base = out["all"]
+    for p in sorted({v["person"] for v in who.values() if v["role"] == "counsellor"}):
+        inbox = [c for c in base["inbox"] if c.get("owner") == p]
+        out["own:" + p] = {"at": base["at"], "settings": base["settings"], "rates": base["rates"], "territories": [], "statuses": base["statuses"],
+                           "deal_statuses": [], "sources": [], "overview": {}, "runs_by_status": [], "meta": {}, "templates": [], "journeys": [],
+                           "journey_runs": {}, "blasts": [], "inbox": inbox, "threads": {c["ph"]: base["threads"][c["ph"]] for c in inbox},
+                           "contacts": [], "audience": [], "optouts": 0, "done": base["done"], "own": 1}
     return out
 
 
@@ -711,10 +731,15 @@ def publish(st):
             adm = {u: v["pub"] for u, v in who.items() if v["role"] == "admin"}
             boxes.append(seal(view, ks))
             cut = (datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=60)).strftime("%Y-%m-%dT")
-            boxes.append(seal({"access": [{"login": u[:16], "role": v["role"], "campuses": v["terrs"]} for u, v in who.items()], "pat_set": bool(st.get("pat")),
+            pname = {person_of(l[8]): l[8].split("@")[0] for l in st["leads"].values() if l[8]}
+            boxes.append(seal({"access": [{"login": u[:16], "role": v["role"], "campuses": v["terrs"], "who": pname.get(v.get("person"), "") if v["role"] == "counsellor" else ""}
+                                          for u, v in who.items()], "pat_set": bool(st.get("pat")),
                                "usage": sorted([v for v in st.get("usage", {}).values() if v["at"] >= cut], key=lambda v: v["at"], reverse=True)}, adm))
+        elif key.startswith("own:"):
+            ks = {u: v["pub"] for u, v in who.items() if v["role"] == "counsellor" and v["person"] == key[4:]}
+            boxes.append(seal(view, ks))
         else:
-            ks = {u: v["pub"] for u, v in who.items() if not v["all"] and "|".join(v["terrs"]) == key}
+            ks = {u: v["pub"] for u, v in who.items() if v["role"] == "campus" and "|".join(v["terrs"]) == key}
             boxes.append(seal(view, ks))
     # the token that lets a login send clicks (a fine-grained GitHub token, Actions write on this repo only) + its login signature
     access = {}
@@ -770,6 +795,7 @@ def command(st, c):
         need(edit, "Ask an admin login"); j = st["journeys"][c["name"]]
         return True, str(enrol(st, j, [r[0] for r in audience(st, c.get("audience") or {}, me)], t))
     if a in ("blast_create", "blast_add"):
+        need(me["role"] != "counsellor", "Counsellor logins can't send WhatsApp blasts")
         b = c["blast"]
         csv = b.get("numbers") is not None
         if csv:
@@ -801,13 +827,15 @@ def command(st, c):
             st["blasts"][bid]["note"] = "%d numbers are not in the CRM: this template needs lead details, so they will be skipped" % st["blasts"][bid]["new_numbers"]
         return True, bid + ":" + st["blasts"][bid]["status"]
     if a == "blast_status":
+        need(me["role"] != "counsellor", "Counsellor logins can't change WhatsApp blasts")
         b = st["blasts"][c["name"]]
         if c["status"] == "Scheduled": need(edit and b["status"] == "Draft", "Only admin or all-campus logins can schedule")
         need(c["status"] in ("Scheduled", "Cancelled"), "Unknown status")
         b["status"] = c["status"]; return True, "Saved"
     if a in ("reply", "pause", "optout"):
         ph = ten(c.get("phone")); pl = lead_by_phone(st); l = lead(st, pl.get(ph)) if pl.get(ph) else None
-        need(me["all"] or (l and l["territory"] in me["terrs"]), "Not your campus")
+        if me["role"] == "counsellor": need(l and person_of(l["lead_owner"]) == me["person"], "Not your lead")
+        else: need(me["all"] or (l and l["territory"] in me["terrs"]), "Not your campus")
         if a == "reply":
             ins = [m["creation"] for m in st["msgs"].values() if m["type"] == "Incoming" and msg_phone(m) == ph]
             need(ins and max(ins) >= fmt(t - timedelta(hours=24)), "24-hour window closed: send a template instead")

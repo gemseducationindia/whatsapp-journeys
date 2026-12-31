@@ -31,13 +31,17 @@ async function openBox(box) {
 }
 let DJ = null;
 // GitHub API, not raw.githubusercontent.com (that copy can be minutes old); with the portal token when this login has it
-const getData = () => fetch(DATA + "&t=" + Date.now(), { cache: "no-store", headers: { Accept: "application/vnd.github.raw+json", ...(ACCESS && ACCESS.pat ? { Authorization: "Bearer " + ACCESS.pat } : {}) } });
+const RAW = "https://raw.githubusercontent.com/gemseducationindia/whatsapp-journeys/wa-data/data.json";
+const getData = async () => {
+  try { const r = await fetch(DATA + "&t=" + Date.now(), { cache: "no-store", headers: { Accept: "application/vnd.github.raw+json", ...(ACCESS && ACCESS.pat ? { Authorization: "Bearer " + ACCESS.pat } : {}) } }); if (r.ok) return r; } catch (e) {}
+  return fetch(RAW + "?t=" + Date.now(), { cache: "no-store" });   // GitHub allows 60 API reads an hour per office IP without a token
+};
 async function loadData() {
   const r = await getData();
-  if (!r.ok) throw new Error("No data published yet");
+  if (!r.ok) throw new Error("Couldn't load the data (" + r.status + "). Try again in a minute.");
   DJ = await r.json();
   let v = null, adm = null;
-  for (const bx of DJ.boxes) { if (!bx.k[UID]) continue; const o = await openBox(bx); if (o && o.overview) v = o; else if (o) adm = o; }
+  for (const bx of DJ.boxes) { if (!bx.k[UID]) continue; const o = await openBox(bx); if (o && o.inbox) v = o; else if (o) adm = o; }
   if (!v) throw new Error("This login has no access to the WhatsApp portal");
   V = v; ADM = adm; AT = DJ.at;
   ACCESS = DJ.access && DJ.access[UID] ? await openBox(DJ.access[UID]) : null;
@@ -124,9 +128,9 @@ async function unlock(uid, e, raw) {
   const inner = JSON.parse(utf8(await crypto.subtle.decrypt({ name: "AES-GCM", iv: kb.slice(0, 12) }, kek, kb.slice(12))));
   PK = await crypto.subtle.importKey("pkcs8", b64(inner.pk), OAEP, false, ["decrypt"]);
   NAME = inner.name || "";
-  if (e.service || e.campuses === "counsellor") throw new Error("This login has no access to the WhatsApp portal");
+  if (e.service || (e.campuses === "central" && !e.manager && !e.admin)) throw new Error("This login has no access to the WhatsApp portal");
   UID = uid;
-  ME = { name: NAME, role: e.admin ? "admin" : (e.campuses === "all" || (e.campuses === "central" && e.manager)) ? "all" : "campus", scope: Array.isArray(e.campuses) ? e.campuses : "all" };
+  ME = { name: NAME, role: e.admin ? "admin" : e.campuses === "counsellor" ? "counsellor" : (e.campuses === "all" || (e.campuses === "central" && e.manager)) ? "all" : "campus", scope: Array.isArray(e.campuses) ? e.campuses : "all" };
 }
 async function signIn(user, pass) {
   const uid = hex(await crypto.subtle.digest("SHA-256", enc("gems-productivity:" + user.trim().toLowerCase()))).slice(0, 32);
@@ -155,45 +159,52 @@ $("#signin").addEventListener("submit", async (ev) => {
 });
 $("#signout").addEventListener("click", signOut);
 
+const TABS = { counsellor: ["inbox"], campus: ["dash", "inbox", "blasts", "journeys", "templates"], all: ["dash", "inbox", "blasts", "journeys", "templates"], admin: ["dash", "inbox", "blasts", "journeys", "templates", "settings", "usage"] };
+let POLL = null;
 async function start(user) {
-  $("#gate").hidden = true; $("#app").hidden = false;
+  $("#splash").hidden = true; $("#gate").hidden = true; $("#app").hidden = false;
   USAGE.start();
-  $("#mename").textContent = user + (ME.role === "admin" ? " · admin" : ME.role === "campus" ? " · " + (ME.scope || []).length + " campus" : "");
-  $$('[data-admin]').forEach((x) => (x.hidden = ME.role !== "admin"));
+  const tabs = TABS[ME.role] || TABS.campus;
+  $("#mename").innerHTML = `<b>${esc(user)}</b> · ${esc({ admin: "Admin", all: "All campuses", counsellor: "Counsellor", campus: (Array.isArray(ME.scope) ? ME.scope : []).map(short).join(", ") }[ME.role] || "")}`;
+  $$("#nav .tab").forEach((b) => (b.hidden = !tabs.includes(b.dataset.v)));
   banner();
-  const v = (location.hash || "#dash").slice(1);
-  go(["dash", "inbox", "contacts", "blasts", "journeys", "templates", "settings"].concat(ME.role === "admin" ? ["usage"] : []).includes(v) ? v : "dash");
+  const v = (location.hash || "").slice(1);
+  go(tabs.includes(v) ? v : ME.role === "counsellor" ? "inbox" : tabs[0]);
   inboxBadge();
-  setInterval(async () => { try { const old = AT; await loadData(); if (AT !== old) { banner(); inboxBadge(); const cur = (location.hash || "#dash").slice(1); if (["dash", "inbox"].includes(cur)) (loaders[cur] || (() => {}))(); } } catch (e) {} }, 120000);
+  clearInterval(POLL);
+  POLL = setInterval(async () => { try { const old = AT; await loadData(); if (AT !== old) { banner(); inboxBadge(); const cur = (location.hash || "#dash").slice(1); if (["dash", "inbox"].includes(cur)) (loaders[cur] || (() => {}))(); } } catch (e) {} }, 120000);
 }
 function banner() {
   const b = $("#banner");
-  const off = !V.settings.master_switch, wr = !ACCESS;
+  const off = !V.settings.master_switch && ME.role !== "counsellor", wr = !ACCESS;
   b.hidden = !off && !wr;
-  b.textContent = (off ? "Master switch is OFF: journeys and WhatsApp blasts send nothing. " : "") + (wr ? "View only for now: changes are not set up yet." : "") + "  Data as of " + dt(AT) + ".";
+  b.textContent = (off ? "Master switch is OFF: journeys and WhatsApp blasts send nothing. " : "") + (wr ? (ME.role === "counsellor" ? "View only for now: replies from this page are not switched on yet." : "View only for now: changes are not set up yet.") : "") + "  Data as of " + dt(AT) + ".";
 }
 
 // ---------------- navigation ----------------
 const loaders = {};
 function go(v) {
   if (ME) USAGE.log("tab", v);
-  $$("#nav button").forEach((b) => b.classList.toggle("on", b.dataset.v === v));
+  $$("#nav .tab").forEach((b) => b.classList.toggle("on", b.dataset.v === v));
   $$("#main > section").forEach((s) => (s.hidden = s.dataset.p !== v));
   history.replaceState(null, "", "#" + v);
   (loaders[v] || (() => {}))();
 }
-$("#nav").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) go(b.dataset.v); });
+$("#nav").addEventListener("click", (e) => { const b = e.target.closest(".tab"); if (b) go(b.dataset.v); });
+// segmented controls: one "on" button per group
+const seg = (id, fn) => $(id).addEventListener("click", (e) => { const b = e.target.closest(".pp"); if (!b) return; $$(".pp", $(id)).forEach((x) => x.classList.toggle("on", x === b)); fn(b); });
+const segVal = (id, k) => ($(".pp.on", $(id)) || {}).dataset?.[k] ?? "";
 
 // ---------------- dashboard ----------------
 loaders.dash = safe(async () => {
   $("#dfresh").textContent = "Loading…";
-  const d = await api("overview", { days: +$("#ddays").value });
+  const d = await api("overview", { days: +segVal("#ddays", "d") || 30 });
   const by = (t, s) => d.by.filter((x) => x.type === t && (!s || s.includes(x.status))).reduce((a, x) => a + x.n, 0);
   const sent = by("Outgoing"), dlv = by("Outgoing", ["delivered", "read"]), rd = by("Outgoing", ["read"]), fl = by("Outgoing", ["failed"]), inc = by("Incoming");
   const cost = d.cats.reduce((a, c) => a + c.n * (c.cat === "MARKETING" ? d.rates.MARKETING : c.cat === "SERVICE" ? 0 : d.rates.UTILITY), 0);
   const runs = Object.fromEntries(d.runs.map((r) => [r.status, r.n]));
-  $("#kpis").innerHTML = [[n0(sent), "Sent"], [pct(dlv, sent), "Delivered"], [pct(rd, sent), "Read"], [n0(fl), "Failed"], [n0(inc), "Parent replies"], [n0(runs.Active || 0), "Parents in journeys"], ["₹" + n0(Math.round(cost)), "Meta charges (est.)"]]
-    .map(([b, s]) => `<div class="kpi"><b>${esc(b)}</b><span>${esc(s)}</span></div>`).join("");
+  $("#kpis").innerHTML = [[n0(sent), "Sent", "c"], [pct(dlv, sent), "Delivered", "c"], [pct(rd, sent), "Read", "g"], [n0(fl), "Failed", "r"], [n0(inc), "Parent replies", "w"], [n0(runs.Active || 0), "Parents in journeys", ""], ["₹" + n0(Math.round(cost)), "Meta charges (est.)", ""]]
+    .map(([b, s, c]) => `<div class="kpi ${c}"><b>${esc(b)}</b><span>${esc(s)}</span></div>`).join("");
   const mx = Math.max(1, ...d.daily.map((x) => Math.max(+x.sent, +x.inc)));
   $("#chart").innerHTML = d.daily.map((x) => `<div class="col" data-t="${esc(x.d)}\nSent ${x.sent} · read ${x.rd} · failed ${x.fl}\nReplies ${x.inc}"><i style="height:${(x.rd / mx) * 100}%;background:#00A3E0"></i><i style="height:${((x.dlv - x.rd) / mx) * 100}%;background:#9ED8F0"></i><i style="height:${((x.sent - x.dlv - x.fl) / mx) * 100}%;background:#D2D2D7"></i><i style="height:${(x.fl / mx) * 100}%;background:#F1A8A5"></i></div>`).join("") || '<p class="muted">No messages in this period.</p>';
   $("#chart").insertAdjacentHTML("afterend", $("#chart").nextElementSibling?.classList.contains("legend") ? "" : '<div class="legend"><span style="--c:#00A3E0">Read</span><span style="--c:#9ED8F0">Delivered</span><span style="--c:#D2D2D7">Sent</span><span style="--c:#F1A8A5">Failed</span></div>');
@@ -204,36 +215,39 @@ loaders.dash = safe(async () => {
   $("#tcamp").innerHTML = "<tr><th>Campus</th><th class=num>Sent</th><th class=num>Replies</th></tr>" + d.camp.map((c) => `<tr><td>${esc(c.t)}</td><td class=num>${n0(c.sent)}</td><td class=num>${n0(c.inc)}</td></tr>`).join("");
   $("#dfresh").textContent = "Updated " + new Date().toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
 });
-$("#ddays").addEventListener("change", () => loaders.dash());
+seg("#ddays", () => loaders.dash());
 $("#drefresh").addEventListener("click", () => loaders.dash());
 
 // ---------------- inbox ----------------
 let CONVS = [], CUR = null;
-async function inboxBadge() { try { const r = await api("inbox"); CONVS = r; const n = r.filter((c) => c.last_msg && c.last_msg.type === "Incoming" && (Date.now() - new Date(String(c.last_in).replace(" ", "T"))) < 864e5).length; $("#inbadge").textContent = n || ""; } catch (e) {} }
-loaders.inbox = safe(async () => { CONVS = await api("inbox"); renderConvs(); if (CUR) openThread(CUR); });
+const waiting = (c) => (c.unread ?? (c.last_msg && c.last_msg.type === "Incoming" ? 1 : 0)) > 0;   // parent wrote last, nobody has answered yet
+const initials = (s) => String(s || "?").replace(/[^A-Za-z0-9 ]/g, "").trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join("").toUpperCase() || "#";
+async function inboxBadge() { try { CONVS = await api("inbox"); const n = CONVS.filter(waiting).length; $("#inbadge").textContent = n ? (n > 99 ? "99+" : n) : ""; $("#inbadge").title = n + " chats waiting for a reply"; } catch (e) {} }
+loaders.inbox = safe(async () => { CONVS = await api("inbox"); renderConvs(); if (CUR) openThread(CUR); else emptyChat(); });
+const emptyChat = () => { $("#chhead").innerHTML = '<span class="muted">Pick a conversation</span>'; $("#msgs").innerHTML = `<div class="empty"><img src="logo.png" alt=""><b>GEMS WhatsApp inbox</b><span>${n0(CONVS.length)} chats with a parent message in the last 30 days · ${n0(CONVS.filter(waiting).length)} waiting for a reply</span></div>`; $("#cside").innerHTML = ""; $("#cin").disabled = true; };
 function renderConvs() {
-  const q = $("#cvq").value.trim().toLowerCase(), f = $("#cvf").value;
-  const rows = CONVS.filter((c) => (!q || (c.ph + " " + (c.info?.lead_name || "")).toLowerCase().includes(q)) && (!f || (f === "paused" ? c.paused : (Date.now() - new Date(String(c.last_in).replace(" ", "T"))) < 864e5)));
-  $("#convs").innerHTML = rows.map((c) => { const lm = c.last_msg || {}; const waiting = lm.type === "Incoming";
-    return `<div class="conv ${c.ph === CUR ? "sel" : ""}" data-ph="${esc(c.ph)}"><div class="r"><b>${esc(c.info?.lead_name || c.ph)}</b><span class="small muted">${ago(c.last)}</span></div><div class="m">${lm.type === "Outgoing" ? "You: " : ""}${esc(lm.message || (lm.template ? "Template " + String(lm.template).replace(/-(en)?$/, "") : ""))}</div><div style="margin-top:5px;display:flex;gap:5px;flex-wrap:wrap">${c.info ? `<span class="pill">${esc(short(c.info.territory))}</span>` : '<span class="pill">No lead</span>'}${waiting ? '<span class="pill bad">Waiting</span>' : ""}${c.paused ? '<span class="pill warn">Journey paused</span>' : ""}${c.opted_out ? '<span class="pill">Opted out</span>' : ""}</div></div>`; }).join("") || '<p class="muted pad">No conversations.</p>';
+  const q = $("#cvq").value.trim().toLowerCase(), f = segVal("#cvf", "f");
+  const rows = CONVS.filter((c) => (!q || (c.ph + " " + (c.info?.lead_name || "")).toLowerCase().includes(q)) && (!f || (f === "unread" ? waiting(c) : f === "paused" ? c.paused : (Date.now() - new Date(String(c.last_in).replace(" ", "T"))) < 864e5)));
+  $("#convs").innerHTML = rows.map((c) => { const lm = c.last_msg || {}, w = waiting(c), nm = c.info?.lead_name || "+91 " + c.ph;
+    return `<div class="conv ${c.ph === CUR ? "sel" : ""} ${w ? "new" : ""}" data-ph="${esc(c.ph)}"><span class="av">${esc(initials(c.info?.lead_name || ""))}</span><div><div class="r"><b>${esc(nm)}</b><span class="t">${ago(c.last)}</span></div><div class="m"><span>${lm.type === "Outgoing" ? "You: " : ""}${esc(lm.message || (lm.template ? "Template · " + String(lm.template).replace(/-(en)?$/, "") : "Media"))}</span>${w ? `<i class="unread" title="Messages waiting for a reply">${c.unread || 1}</i>` : ""}</div><div class="tags">${c.info ? `<span class="pill">${esc(short(c.info.territory))}</span>` : '<span class="pill">No lead</span>'}${c.paused ? '<span class="pill warn">Journey paused</span>' : ""}${c.opted_out ? '<span class="pill bad">Opted out</span>' : ""}</div></div></div>`; }).join("") || '<p class="muted pad">No conversations.</p>';
 }
 const short = (t) => String(t || "").replace("GEMS Millennium School - ", "GMS ").replace("GEMS School of Excellence - ", "GSE ").replace("GEMS Modern Academy - ", "GMA ");
-$("#cvq").addEventListener("input", renderConvs); $("#cvf").addEventListener("change", renderConvs);
+$("#cvq").addEventListener("input", renderConvs); seg("#cvf", renderConvs);
 $("#convs").addEventListener("click", (e) => { const c = e.target.closest("[data-ph]"); if (c) openThread(c.dataset.ph); });
 const openThread = safe(async (ph) => {
   CUR = ph; renderConvs();
   const t = await api("thread", { phone: ph });
   const L = t.lead;
-  $("#chhead").innerHTML = `<b>${esc(L?.lead_name || ph)}</b><span class="muted small">+91 ${esc(ph)}</span><span style="margin-left:auto"></span>${t.window_open ? '<span class="pill ok">Reply window open</span>' : '<span class="pill">Window closed: template only</span>'}`;
+  $("#chhead").innerHTML = `<span class="av">${esc(initials(L?.lead_name || ""))}</span><div><b>${esc(L?.lead_name || "+91 " + ph)}</b><div class="muted small">+91 ${esc(ph)}</div></div><span style="margin-left:auto"></span>${t.window_open ? '<span class="pill ok">Reply window open</span>' : '<span class="pill">Window closed: template only</span>'}`;
   let last = "";
   $("#msgs").innerHTML = t.msgs.map((m) => { const d = String(m.creation).slice(0, 10); const day = d !== last ? `<div class="day">${new Date(d).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" })}</div>` : ""; last = d;
     const who = m.type === "Outgoing" ? (String(m.bulk_message_reference || "").startsWith("waj:") ? "Journey" : String(m.bulk_message_reference || "").startsWith("wab:") ? "WhatsApp blast" : m.owner && m.owner !== "Guest" ? m.owner.split("@")[0] : "") : "";
     const body = m.message || (m.template ? "📄 " + String(m.template).replace(/-(en)?$/, "") : "[" + (m.content_type || "message") + "]");
     return day + `<div class="bubble ${m.type === "Outgoing" ? "me" : ""}">${esc(body)}<div class="meta">${esc(who)} ${new Date(String(m.creation).replace(" ", "T")).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })} ${m.type === "Outgoing" ? esc(m.status === "read" ? "✓✓ read" : m.status === "delivered" ? "✓✓" : m.status === "failed" ? "failed" : "✓") : ""}</div></div>`; }).join("");
   $("#msgs").scrollTop = 1e9;
-  $("#cin").disabled = !t.window_open; $("#cin").placeholder = t.window_open ? "Reply to the parent" : "24-hour window closed: send a template from WhatsApp blast or a journey";
-  $("#cside").innerHTML = L ? `<h3>${esc(L.lead_name)}</h3><dl class="kv"><dt>Lead</dt><dd><a href="https://gemseducation.m.frappe.cloud/crm/leads/${esc(L.name)}" target="_blank" rel="noopener">${esc(L.name)} ↗</a></dd><dt>Campus</dt><dd>${esc(short(L.territory))}</dd><dt>Status</dt><dd>${esc(L.status)}</dd><dt>Owner</dt><dd>${esc((L.lead_owner || "").split("@")[0])}</dd><dt>Source</dt><dd>${esc(L.source || "")}</dd></dl>` : `<p class="muted">No CRM lead linked to this number.</p>`;
-  $("#cside").innerHTML += `<h3 style="margin-top:16px">Journeys</h3>` + (t.runs.length ? t.runs.map((r) => `<div class="small" style="margin-bottom:6px">${esc(r.title || r.journey)} <span class="pill ${r.status === "Active" ? "ok" : r.status === "Paused" ? "warn" : ""}">${esc(r.status)}</span></div>`).join("") : '<p class="muted small">Not in any journey.</p>') +
+  $("#cin").disabled = !t.window_open; $("#cin").placeholder = t.window_open ? "Reply to the parent" : (ME.role === "counsellor" ? "24-hour window closed: reply once the parent writes again" : "24-hour window closed: send a template from WhatsApp blast or a journey");
+  $("#cside").innerHTML = L ? `<h3>${esc(L.lead_name)}</h3><a class="btn sm dark" style="margin-bottom:14px" href="https://gemseducation.m.frappe.cloud/crm/leads/${esc(L.name)}" target="_blank" rel="noopener">Open lead in CRM ↗</a><dl class="kv"><dt>Lead</dt><dd><a href="https://gemseducation.m.frappe.cloud/crm/leads/${esc(L.name)}" target="_blank" rel="noopener">${esc(L.name)} ↗</a></dd><dt>Campus</dt><dd>${esc(short(L.territory))}</dd><dt>Status</dt><dd>${esc(L.status)}</dd><dt>Owner</dt><dd>${esc((L.lead_owner || "").split("@")[0])}</dd><dt>Source</dt><dd>${esc(L.source || "")}</dd></dl>` : `<p class="muted">No CRM lead linked to this number.</p>`;
+  $("#cside").innerHTML += `<h4>Journeys</h4>` + (t.runs.length ? t.runs.map((r) => `<div class="small" style="margin-bottom:6px">${esc(r.title || r.journey)} <span class="pill ${r.status === "Active" ? "ok" : r.status === "Paused" ? "warn" : ""}">${esc(r.status)}</span></div>`).join("") : '<p class="muted small">Not in any journey.</p>') +
     `<div style="display:grid;gap:6px;margin-top:14px">${t.runs.some((r) => r.status === "Active") ? '<button class="btn sm" data-act="pause">Pause journeys for this parent</button>' : ""}${t.runs.some((r) => r.status === "Paused") ? '<button class="btn sm" data-act="resume">Resume journeys</button>' : ""}${t.opted_out ? '<span class="pill">Opted out of WhatsApp</span>' : '<button class="btn sm red" data-act="optout">Mark as opted out</button>'}</div>`;
 });
 $("#cside").addEventListener("click", safe(async (e) => { const b = e.target.closest("[data-act]"); if (!b) return; const a = b.dataset.act;
@@ -242,25 +256,33 @@ $("#cside").addEventListener("click", safe(async (e) => { const b = e.target.clo
   toast("Saved"); openThread(CUR); }));
 $("#compose").addEventListener("submit", safe(async (e) => { e.preventDefault(); const v = $("#cin").value.trim(); if (!v || !CUR) return; $("#cin").value = ""; await api("reply", { phone: CUR, text: v }); toast("Sent. Any journey for this parent is paused."); openThread(CUR); }));
 
-// ---------------- contacts ----------------
-let cT;
-loaders.contacts = safe(async () => {
-  const r = await api("contacts", { q: $("#cq").value });
-  $("#tcon").innerHTML = "<tr><th>Parent</th><th>Mobile</th><th>Campus</th><th>Status</th><th>Source</th><th class=num>WhatsApp msgs</th><th>Last message</th><th></th></tr>" + r.map((c) => `<tr><td><a href="https://gemseducation.m.frappe.cloud/crm/leads/${esc(c.name)}" target="_blank" rel="noopener">${esc(c.lead_name || c.name)}</a></td><td>${esc(c.phone10)}</td><td>${esc(short(c.territory))}</td><td>${esc(c.status)}</td><td class="small muted">${esc(c.source || "")}</td><td class=num>${n0(c.wa?.n || 0)}</td><td class="small">${c.wa ? ago(c.wa.last) : ""}</td><td>${c.opted_out ? '<span class="pill">Opted out</span>' : c.wa ? `<button class="btn sm" data-chat="${esc(c.phone10)}">Chat</button>` : ""}</td></tr>`).join("");
-});
-$("#cq").addEventListener("input", () => { clearTimeout(cT); cT = setTimeout(loaders.contacts, 350); });
-$("#tcon").addEventListener("click", (e) => { const b = e.target.closest("[data-chat]"); if (b) { CUR = b.dataset.chat; go("inbox"); } });
-
 // ---------------- templates ----------------
 const FIELDS = [["gems_wa_parent", "Parent name"], ["gems_wa_child", "Child name"], ["gems_wa_grade", "Grade"], ["gems_wa_year", "Academic year"], ["gems_wa_campus", "Campus name"], ["gems_wa_address", "Campus address"], ["gems_wa_map", "Map link"], ["gems_wa_counsellor", "Counsellor"], ["gems_wa_phone", "Counsellor phone"], ["gems_wa_visit", "Visit date/time"], ["gems_wa_callback", "Callback time"], ["gems_wa_fees", "Fees"], ["gems_wa_valid_until", "Offer valid until"], ["gems_wa_docs", "Documents pending"]];
 const fillBody = (body, samples) => esc(body).replace(/\{\{(\d+)\}\}/g, (m, i) => `<span class="var">${esc((samples || [])[i - 1] || "{{" + i + "}}")}</span>`);
+const btnsHTML = (bs) => (bs || []).length ? `<div class="btns">${bs.map((b) => `<span>${esc(b.button_label || b)}</span>`).join("")}</div>` : "";
+const bubbleHTML = (t, samples) => `<div class="bubble">${t.header ? `<span class="hd">${esc(t.header)}</span>` : ""}${fillBody(t.template || "", samples)}${t.footer ? `<span class="ft">${esc(t.footer)}</span>` : ""}</div>${btnsHTML(t.buttons)}`;
 const tplLabel = (t) => t.template_name || String(t.name).replace(/-(en)?$/, "");
 async function loadTpl() { TPL = await api("templates"); return TPL; }
+const TSTAT = (s) => (s === "APPROVED" ? "APPROVED" : /REJECT|DISABLED|PAUSED/.test(s || "") ? "REJECTED" : "PENDING");
+const TSTATN = { APPROVED: "Approved", PENDING: "Pending", REJECTED: "Rejected" };
 loaders.templates = safe(async () => {
   await loadTpl();
-  $("#tgrid").innerHTML = TPL.map((t) => { const st = t.status === "APPROVED" ? "ok" : /REJECT/.test(t.status) ? "bad" : "warn"; const smp = String(t.sample_values || "").split(",");
-    return `<div class="tcard"><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><b style="flex:1">${esc(tplLabel(t))}</b><span class="pill ${st}">${esc(t.status || "")}</span><span class="pill ${t.category === "MARKETING" ? "warn" : ""}">${esc((t.category || "").toLowerCase())}</span></div><div class="phone"><div class="bubble">${t.header ? `<b>${esc(t.header)}</b>\n` : ""}${fillBody(t.template, smp)}${t.footer ? `\n<span class="small muted">${esc(t.footer)}</span>` : ""}${(t.buttons || []).length ? `<div class="btns">${t.buttons.map((b) => esc(b.button_label)).join(" · ")}</div>` : ""}</div></div><div class="small muted">Sent ${n0(t.sent)} · delivered ${pct(t.dlv, t.sent)} · read ${pct(t.rd, t.sent)}${t.last_sent ? " · last " + ago(t.last_sent) : ""}</div>${t.status === "APPROVED" && ME.role !== "campus" ? `<div><button class="btn sm" data-test="${esc(t.name)}">Send test to my number</button></div>` : ""}</div>`; }).join("");
+  const cnt = { "": TPL.length }; TPL.forEach((t) => (cnt[TSTAT(t.status)] = (cnt[TSTAT(t.status)] || 0) + 1));
+  const cur = segVal("#tst", "s");
+  $("#tst").innerHTML = [["", "All"], ["APPROVED", "Approved"], ["PENDING", "Pending"], ["REJECTED", "Rejected"]].filter(([k]) => !k || cnt[k]).map(([k, l]) => `<button class="pp ${k === cur ? "on" : ""}" data-s="${k}">${l} <i>${cnt[k] || 0}</i></button>`).join("");
+  drawTpl();
 });
+function drawTpl() {
+  const q = $("#tq").value.trim().toLowerCase(), s = segVal("#tst", "s"), c = segVal("#tcat", "c");
+  const list = TPL.filter((t) => (!q || (tplLabel(t) + " " + (t.template || "")).toLowerCase().includes(q)) && (!s || TSTAT(t.status) === s) && (!c || t.category === c))
+    .sort((a, b) => (TSTAT(a.status) !== TSTAT(b.status) ? (TSTAT(a.status) === "APPROVED" ? -1 : 1) : (b.sent || 0) - (a.sent || 0)));
+  $("#tgrid").innerHTML = list.map((t) => { const k = TSTAT(t.status), smp = String(t.sample_values || "").split(",");
+    return `<div class="tcard ${k}"><div class="tt"><b>${esc(tplLabel(t))}</b><div class="tags"><span class="pill ${k === "APPROVED" ? "ok" : k === "REJECTED" ? "bad" : "warn"}">${TSTATN[k]}</span><span class="pill ${t.category === "MARKETING" ? "warn" : "c"}">${t.category === "MARKETING" ? "Marketing" : t.category === "UTILITY" ? "Utility" : esc(t.category || "")}</span><span class="pill">₹${t.category === "MARKETING" ? CFG.rates.MARKETING : CFG.rates.UTILITY} / msg</span></div></div>
+      <div class="phone">${bubbleHTML(t, smp)}</div>
+      <div class="tstats"><div><b>${n0(t.sent)}</b><span>Sent</span></div><div><b>${pct(t.dlv, t.sent)}</b><span>Delivered</span></div><div><b>${pct(t.rd, t.sent)}</b><span>Read</span></div></div>
+      <div class="tfoot"><span>${t.last_sent ? "Last sent " + ago(t.last_sent) + " ago" : "Not sent yet"}</span>${k === "APPROVED" && ME.role !== "campus" ? `<button class="btn sm" data-test="${esc(t.name)}">Send a test</button>` : ""}</div></div>`; }).join("") || '<p class="muted">No templates match.</p>';
+}
+$("#tq").addEventListener("input", drawTpl); seg("#tst", drawTpl); seg("#tcat", drawTpl);
 $("#tsync").addEventListener("click", safe(async () => { const r = await api("template_sync"); toast("Template status refreshed from the CRM"); loaders.templates(); }));
 $("#tgrid").addEventListener("click", safe(async (e) => { const b = e.target.closest("[data-test]"); if (!b) return;
   const ph = await promptBox("Send a test of this template to which mobile number? It uses the CRM test lead's details.", "10-digit mobile"); if (!ph) return;
@@ -273,7 +295,7 @@ $("#newt").addEventListener("click", () => {
   <label>Body: use {{1}}, {{2}}… for details from the CRM lead</label><textarea id="tb" placeholder="Dear {{1}}, thank you for your interest in {{2}}. Our counsellor will call you shortly."></textarea>
   <div id="tvars"></div><label>Footer (optional)</label><input id="tf" maxlength="60" placeholder="GEMS Education">
   <label>Buttons (optional, up to 3)</label><div id="tbtns"></div><button class="btn sm" id="tbadd" type="button">+ Add button</button>
-  <h3 style="margin-top:16px">Preview</h3><div class="phone"><div class="bubble" id="tprev"></div></div>
+  <h3 style="margin-top:16px">Preview</h3><div class="phone" id="tprev"></div>
   <div style="display:flex;gap:8px;margin-top:14px"><button class="btn dark" id="tsubmit" type="button">Submit to Meta</button><button class="btn" type="button" id="tcancel">Cancel</button></div><p class="small muted">Meta usually decides within minutes to a few hours. It rejects bodies that end with a variable.</p></div>`;
   const vars = () => [...new Set(($("#tb").value.match(/\{\{(\d+)\}\}/g) || []).map((x) => +x.replace(/\D/g, "")))].sort((a, b) => a - b);
   const draw = () => {
@@ -281,7 +303,7 @@ $("#newt").addEventListener("click", () => {
     $("#tvars").innerHTML = vs.map((i) => `<div class="row" data-i="${i}"><div><label>{{${i}}} comes from</label><select>${FIELDS.map(([k, l]) => `<option value="${k}" ${keep[i]?.[0] === k ? "selected" : ""}>${l}</option>`).join("")}</select></div><div><label>Sample for Meta</label><input value="${esc(keep[i]?.[1] || "")}" placeholder="e.g. Priya Sharma"></div></div>`).join("");
     prev();
   };
-  const prev = () => { const s = $$("#tvars [data-i] input").map((x) => x.value); $("#tprev").innerHTML = ($("#th").value ? `<b>${esc($("#th").value)}</b>\n` : "") + fillBody($("#tb").value, s) + ($("#tf").value ? `\n<span class="small muted">${esc($("#tf").value)}</span>` : "") + ($$("#tbtns .row").length ? `<div class="btns">${$$("#tbtns .row").map((r) => esc($("[data-k=text]", r).value || "Button")).join(" · ")}</div>` : ""); };
+  const prev = () => { const s = $$("#tvars [data-i] input").map((x) => x.value); $("#tprev").innerHTML = bubbleHTML({ header: $("#th").value, template: $("#tb").value, footer: $("#tf").value, buttons: $$("#tbtns .row").map((r) => $("[data-k=text]", r).value || "Button") }, s); };
   $("#tb").addEventListener("input", draw); ["#th", "#tf"].forEach((s) => $(s).addEventListener("input", prev)); $("#tvars").addEventListener("input", prev); $("#tbtns").addEventListener("input", prev);
   $("#tbadd").onclick = () => { if ($$("#tbtns .row").length >= 3) return; $("#tbtns").insertAdjacentHTML("beforeend", `<div class="row"><div><label>Type</label><select data-k="type"><option value="reply">Quick reply</option><option value="url">Website link</option><option value="call">Call number</option></select></div><div><label>Button text</label><input data-k="text" maxlength="25"></div><div><label>Link or phone (if needed)</label><input data-k="extra"></div></div>`); prev(); };
   $("#tcancel").onclick = () => (f.hidden = true);
@@ -332,7 +354,7 @@ $("#newblast").addEventListener("click", safe(async () => {
   const ok = TPL.filter((t) => t.status === "APPROVED");
   let NUMS = [];
   f.innerHTML = `<div class="form"><h3>New WhatsApp blast</h3><div class="row"><div><label>Name</label><input id="bt" placeholder="Kalyan open house, Jan"></div><div><label>Template (approved)</label><select id="btpl">${ok.map((t) => `<option value="${esc(t.name)}">${esc(tplLabel(t))} · ${esc((t.category || "").toLowerCase())}${hasVars(t) ? "" : " · no details"}</option>`).join("")}</select></div><div><label>Send at (blank = as soon as possible)</label><input type="datetime-local" id="bwhen"></div></div>
-  <div class="phone"><div class="bubble" id="bprev"></div></div>
+  <div class="phone" id="bprev"></div>
   <label>Who gets it</label><div class="chips"><label><input type="radio" name="bsrc" value="crm" checked> Existing lead base (CRM)</label><label><input type="radio" name="bsrc" value="csv"> New lead base: upload a CSV of numbers</label></div>
   <div id="bcrm">${audienceForm("baud")}</div>
   <div id="bcsv" hidden><div class="form"><label>CSV file (one number per row; other columns are ignored)</label><input type="file" id="bfile" accept=".csv,.txt,text/csv"><label>Or paste numbers</label><textarea id="bpaste" placeholder="9876543210&#10;9123456780"></textarea><p class="small muted" id="bcsvinfo">Numbers already in the CRM use their lead's details. New numbers can only get a template marked "no details".</p></div></div>
@@ -343,7 +365,7 @@ $("#newblast").addEventListener("click", safe(async () => {
   const csvNote = () => { const t = ok.find((x) => x.name === $("#btpl").value); $("#bcsvinfo").textContent = `${n0(NUMS.length)} valid mobile numbers found.` + (t && hasVars(t) ? " This template fills lead details, so numbers not in the CRM will be skipped: pick a template marked “no details” to reach them." : " Numbers already in the CRM keep their lead link."); };
   const readNums = async () => { const fl = $("#bfile").files[0]; NUMS = parseNumbers((fl ? await fl.text() : "") + "\n" + $("#bpaste").value); csvNote(); };
   $("#bfile").addEventListener("change", readNums); $("#bpaste").addEventListener("input", readNums);
-  const pv = () => { const t = ok.find((x) => x.name === $("#btpl").value); $("#bprev").innerHTML = t ? fillBody(t.template, String(t.sample_values || "").split(",")) + ((t.buttons || []).length ? `<div class="btns">${t.buttons.map((b) => esc(b.button_label)).join(" · ")}</div>` : "") : ""; if (src() === "csv") csvNote(); };
+  const pv = () => { const t = ok.find((x) => x.name === $("#btpl").value); $("#bprev").innerHTML = t ? bubbleHTML(t, String(t.sample_values || "").split(",")) : ""; if (src() === "csv") csvNote(); };
   $("#btpl").onchange = pv; pv();
   const cost = (n) => { const t = ok.find((x) => x.name === $("#btpl").value) || {}; return Math.round(n * (t.category === "MARKETING" ? V.rates.MARKETING : V.rates.UTILITY)); };
   const count = async () => src() === "crm" ? await api("audience", { audience: readAudience("baud"), template: $("#btpl").value }) : { count: NUMS.length, cost: cost(NUMS.length), by_campus: {} };
@@ -427,7 +449,7 @@ function drawPanel() {
   const n = nodeAt(SEL); if (!n) { p.innerHTML = ""; return; }
   let h = `<h3>${META[n.type][0]}</h3>`;
   if (n.type === "send") { const ok = TPL.filter((t) => t.status === "APPROVED"); const t = ok.find((x) => x.name === n.template);
-    h += `<label>Template (approved)</label><select data-f="template"><option value="">Choose…</option>${ok.map((x) => `<option value="${esc(x.name)}" ${x.name === n.template ? "selected" : ""}>${esc(tplLabel(x))} · ${esc((x.category || "").toLowerCase())}</option>`).join("")}</select>` + (t ? `<div class="phone"><div class="bubble">${fillBody(t.template, String(t.sample_values || "").split(","))}${(t.buttons || []).length ? `<div class="btns">${t.buttons.map((b) => esc(b.button_label)).join(" · ")}</div>` : ""}</div></div><p class="small muted">₹${t.category === "MARKETING" ? CFG.rates.MARKETING : CFG.rates.UTILITY} per message · details filled from the CRM lead</p>` : ""); }
+    h += `<label>Template (approved)</label><select data-f="template"><option value="">Choose…</option>${ok.map((x) => `<option value="${esc(x.name)}" ${x.name === n.template ? "selected" : ""}>${esc(tplLabel(x))} · ${esc((x.category || "").toLowerCase())}</option>`).join("")}</select>` + (t ? `<div class="phone">${bubbleHTML(t, String(t.sample_values || "").split(","))}</div><p class="small muted">₹${t.category === "MARKETING" ? CFG.rates.MARKETING : CFG.rates.UTILITY} per message · details filled from the CRM lead</p>` : ""); }
   if (n.type === "wait") h += `<label>Wait</label><div style="display:flex;gap:8px"><input data-f="amount" type="number" min="1" value="${esc(n.amount || 1)}" style="width:90px"><select data-f="unit">${["minutes", "hours", "days"].map((u) => `<option ${n.unit === u ? "selected" : ""}>${u}</option>`).join("")}</select></div><label><input type="checkbox" data-f="until_reply" ${n.until_reply ? "checked" : ""} style="width:auto"> Move on early if the parent replies</label>`;
   if (n.type === "cond") h += `<label>Check</label><select data-f="check"><option value="status_in" ${n.check === "status_in" ? "selected" : ""}>Lead status is one of…</option><option value="deal_status_in" ${n.check === "deal_status_in" ? "selected" : ""}>Deal status is one of…</option><option value="replied" ${n.check === "replied" ? "selected" : ""}>Parent replied since the journey started</option></select>${n.check === "replied" ? "" : `<label>Statuses</label><div class="chips">${(n.check === "deal_status_in" ? CFG.deal_statuses : CFG.statuses).map((s) => `<label><input type="checkbox" class="cv" value="${esc(s)}" ${String(n.value || "").split(",").includes(s) ? "checked" : ""}>${esc(s)}</label>`).join("")}</div>`}`;
   if (n.type === "task") h += `<label>Task title</label><input data-f="title" value="${esc(n.title || "")}">`;
@@ -544,19 +566,20 @@ const USAGE = (() => {
 })();
 
 const EV = { signin: "Signed in", signout: "Signed out", visit: "Came back to the page", tab: "Opened", active: "Active", action: "Changed" };
-const TABN = { dash: "Dashboard", inbox: "Inbox", contacts: "Contacts", blasts: "WhatsApp blast", journeys: "Journeys", templates: "Templates", settings: "Settings", usage: "Usage" };
+const TABN = { dash: "Dashboard", inbox: "Inbox", blasts: "WhatsApp blast", journeys: "Journeys", templates: "Templates", settings: "Settings", usage: "Usage" };
 loaders.usage = safe(async () => {
   if (ME.role !== "admin") return;
   await loadData();
   const all = (ADM && ADM.usage) || [];
-  const roleOf = Object.fromEntries(((ADM && ADM.access) || []).map((a) => [a.login, a.role === "campus" ? a.campuses.map(short).join(", ") : a.role === "admin" ? "Admin" : "All campuses"]));
+  const roleOf = Object.fromEntries(((ADM && ADM.access) || []).map((a) => [a.login, a.role === "campus" ? a.campuses.map(short).join(", ") : a.role === "admin" ? "Admin" : a.role === "counsellor" ? "Counsellor " + (a.who || "") : "All campuses"]));
   const who = (x) => x.name || roleOf[x.u] || "login " + x.u.slice(0, 6);
   const people = [...new Map(all.map((x) => [x.u, who(x)])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
   const sel = $("#uwho"), cur = sel.value;
   sel.innerHTML = '<option value="">Everyone</option>' + people.map(([u, n]) => `<option value="${esc(u)}" ${u === cur ? "selected" : ""}>${esc(n)}</option>`).join("");
-  const since = new Date(Date.now() - (+$("#udays").value) * 864e5 + ($("#udays").value === "1" ? 0 : 0));
-  if ($("#udays").value === "1") since.setHours(0, 0, 0, 0);
-  const kind = $("#ukind").value;
+  const days = segVal("#udays", "d") || "7";
+  const since = new Date(Date.now() - (+days) * 864e5);
+  if (days === "1") since.setHours(0, 0, 0, 0);
+  const kind = segVal("#ukind", "k");
   const rows = all.filter((x) => new Date(x.at) >= since && (!sel.value || x.u === sel.value) && (!kind || x.e === kind));
   const sum = {};
   for (const x of all.filter((x) => new Date(x.at) >= since && (!sel.value || x.u === sel.value))) {
@@ -565,27 +588,37 @@ loaders.usage = safe(async () => {
     if (x.e === "active" && x.to) s.mins += Math.max(0, (new Date(x.to) - new Date(x.at)) / 60000);
     const end = x.to || x.at; if (end > s.last) s.last = end; if (x.ip) s.ips.add(x.ip);
   }
+  const S = Object.values(sum);
+  $("#ukpi").innerHTML = [[S.length, "People active", "c"], [S.reduce((a, s) => a + s.signin, 0), "Sign-ins", ""], [(() => { const m = Math.round(S.reduce((a, s) => a + s.mins, 0)); return m < 60 ? m + " min" : Math.floor(m / 60) + " h " + (m % 60) + " min"; })(), "Active time", "g"], [S.reduce((a, s) => a + s.action, 0), "Changes made", "w"]].map(([b, l, c]) => `<div class="kpi ${c}"><b>${esc(b)}</b><span>${esc(l)}</span></div>`).join("");
   $("#usum").innerHTML = "<tr><th>Person</th><th class=num>Sign-ins</th><th class=num>Active (min)</th><th class=num>Changes</th><th>Last seen</th><th>IPs</th></tr>" +
-    Object.values(sum).sort((a, b) => b.last.localeCompare(a.last)).map((s) => `<tr><td><b>${esc(s.name)}</b></td><td class=num>${s.signin}</td><td class=num>${Math.round(s.mins)}</td><td class=num>${s.action}</td><td class="small">${esc(new Date(s.last).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }))}</td><td class="small muted">${esc([...s.ips].slice(0, 3).join(", "))}</td></tr>`).join("") || '<tr><td class="muted">No activity in this period yet.</td></tr>';
+    Object.values(sum).sort((a, b) => b.last.localeCompare(a.last)).map((s) => `<tr><td><div class="who-cell"><span class="av">${esc(initials(s.name))}</span><b>${esc(s.name)}</b></div></td><td class=num>${s.signin}</td><td class=num>${Math.round(s.mins)}</td><td class=num>${s.action}</td><td class="small">${esc(new Date(s.last).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }))}</td><td class="small muted">${esc([...s.ips].slice(0, 3).join(", "))}</td></tr>`).join("") || '<tr><td class="muted">No activity in this period yet.</td></tr>';
   $("#ulog").innerHTML = "<tr><th>When (IST)</th><th>Person</th><th>What</th><th>IP</th><th>Place</th></tr>" + rows.slice(0, 1000).map((x) => {
     const when = new Date(x.at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) + (x.to ? " – " + new Date(x.to).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit" }) : "");
     const what = (EV[x.e] || x.e) + (x.e === "tab" ? " " + (TABN[x.r] || x.r) : x.r ? ": " + x.r : "");
     return `<tr><td class="small">${esc(when)}</td><td>${esc(who(x))}</td><td class="small">${esc(what)}</td><td class="small muted">${esc(x.ip || "")}</td><td class="small muted">${esc(x.loc || "")}</td></tr>`;
   }).join("");
 });
-["#uwho", "#udays", "#ukind"].forEach((id) => document.addEventListener("change", (e) => { if (e.target.matches(id)) loaders.usage(); }));
+$("#uwho").addEventListener("change", () => loaders.usage()); seg("#udays", () => loaders.usage()); seg("#ukind", () => loaders.usage());
 
 function confirmBox(text) { return new Promise((res) => { $("#mbox").innerHTML = `<p style="margin:0">${esc(text)}</p><div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" data-r="0">Cancel</button><button class="btn dark" data-r="1">Yes, go ahead</button></div>`; $("#modal").hidden = false; $("#mbox").onclick = (e) => { const b = e.target.closest("[data-r]"); if (b) { $("#modal").hidden = true; res(b.dataset.r === "1"); } }; }); }
 function promptBox(text, ph) { return new Promise((res) => { $("#mbox").innerHTML = `<p style="margin:0">${esc(text)}</p><input id="pin" placeholder="${esc(ph)}" style="border:1px solid #D2D2D7;border-radius:9px;padding:9px 11px;font-size:16px"><div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" data-r="0">Cancel</button><button class="btn dark" data-r="1">Send</button></div>`; $("#modal").hidden = false; $("#pin").focus(); $("#mbox").onclick = (e) => { const b = e.target.closest("[data-r]"); if (b) { $("#modal").hidden = true; res(b.dataset.r === "1" ? $("#pin").value.trim() : ""); } }; }); }
 
-(async () => {   // still signed in (here or on the Reports Hub)?
+(async () => {   // still signed in (here or on the Reports Hub)? Show a splash, never the sign-in form, while checking
   const ss = store.get();
   if (ss && ss.u && ss.k) {
-    try {
-      const L = await (await fetch(LOGINS + "?t=" + Date.now(), { cache: "no-store" })).json();
-      if (L[ss.u]) { await unlock(ss.u, L[ss.u], b64(ss.k)); await loadData(); await start(NAME || "Signed in"); return; }
-    } catch (e) { if (/no access/.test(e.message)) { $("#err").textContent = e.message; } }
+    for (let i = 0; i < 2; i++) {
+      try {
+        const L = await (await fetch(LOGINS + "?t=" + Date.now(), { cache: "no-store" })).json();
+        if (!L[ss.u]) break;
+        await unlock(ss.u, L[ss.u], b64(ss.k)); await loadData(); await start(NAME || "Signed in"); return;
+      } catch (e) {
+        if (/no access/.test(e.message)) { $("#err").textContent = e.message; break; }
+        if (/OperationError|decrypt/i.test(e.name + e.message)) break;   // password changed since: sign in again
+        if (i) $("#err").textContent = e.message;
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+    }
   }
-  $("#gate").hidden = false; $("#user").focus();
+  $("#splash").hidden = true; $("#gate").hidden = false; $("#user").focus();
 })();
 })();
