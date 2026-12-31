@@ -762,7 +762,8 @@ def publish(st):
     for u, v in who.items():
         if st.get("pat"): access[u] = seal({"pat": st["pat"], "sig": login_sig(u), "role": v["role"]}, {u: v["pub"]})
     data = {"at": fmt(now()), "engine": engine_pub(), "boxes": boxes, "access": access, "done": {k: {"ok": d["ok"]} for k, d in st["done"].items()}}
-    push_branch("wa-data", {"data.json": json.dumps(data, separators=(",", ":")), "chat.json": json.dumps(lg_public(st), separators=(",", ":"))}, "data")
+    push_branch("wa-data", {"data.json": json.dumps(data, separators=(",", ":"))}, "data")
+    chat_pages(lg_public(st))
     say("published %d views, %d logins" % (len(V), len(who)))
 
 
@@ -1071,6 +1072,27 @@ def lg_run(st):
         if err: f["sheet_error"] = err
         else: l["pushed"] = 1; pushed += 1; f["sheet_error"] = ""
     if sent or pushed: say("lead gen: %d messages sent, %d rows to sheets" % (sent, pushed))
+
+
+def chat_pages(cfg):
+    """chat.json on the Pages site (main branch): the CRM script reads it from there because Pages serves it as JSON.
+    Committed only when the switched-on journeys change."""
+    body = json.dumps(cfg, separators=(",", ":"), ensure_ascii=False)
+    if os.environ.get("WA_LOCAL"):
+        open(os.path.join(tempfile.gettempdir(), "pages-chat.json"), "w").write(body); return
+    api = "https://api.github.com/repos/%s/contents/chat.json" % REPO
+    h = {"Authorization": "Bearer " + os.environ["GITHUB_TOKEN"], "Accept": "application/vnd.github+json"}
+    sha, old = None, None
+    try:
+        with urllib.request.urlopen(urllib.request.Request(api + "?ref=main", headers=h), timeout=30) as r:
+            j = json.loads(r.read()); sha = j["sha"]; old = json.loads(base64.b64decode(j["content"]))
+    except urllib.error.HTTPError as e:
+        if e.code != 404: say("chat.json read failed"); return
+    if old is not None and old.get("journeys") == cfg["journeys"]: return
+    req = urllib.request.Request(api, method="PUT", headers=h, data=json.dumps({"message": "chat journeys config", "branch": "main",
+          "content": base64.b64encode(body.encode()).decode(), **({"sha": sha} if sha else {})}).encode())
+    try: urllib.request.urlopen(req, timeout=30).read(); say("chat.json updated")
+    except Exception: say("chat.json update failed")
 
 
 def lg_public(st):
