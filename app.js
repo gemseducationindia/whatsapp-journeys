@@ -1,9 +1,8 @@
-// GEMS WhatsApp portal. Served by the CRM at /whatsapp; signs in with Reports Hub logins.
-// The login's password opens its private key (logins.json, same as the hub); that key opens this portal's
-// token (sealed in the CRM). Every call goes to the CRM API gems_waj with that token, never with CRM cookies.
+// GEMS WhatsApp portal (GitHub Pages). Signs in with Reports Hub logins: the password opens the login's private key
+// (logins.json), which opens the data the engine (wa.py, GitHub Actions) published sealed for that login on branch wa-data.
+// Changes go sealed to the engine through the wa-cmd.yml job. The page never talks to the CRM.
 (() => {
 const LOGINS = "https://raw.githubusercontent.com/gemseducationindia/gems-team-productivity/main/logins.json";
-const KEY = "gems-waj-session";
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
@@ -16,40 +15,119 @@ const toast = (m) => { const t = $("#toast"); t.textContent = m; t.classList.add
 const dt = (s) => { if (!s) return ""; const d = new Date(String(s).replace(" ", "T")); return isNaN(d) ? s : d.toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }); };
 const ago = (s) => { if (!s) return ""; const d = new Date(String(s).replace(" ", "T")), m = (Date.now() - d) / 60000; if (m < 60) return Math.max(1, Math.round(m)) + " min"; if (m < 1440) return Math.round(m / 60) + " h"; return d.toLocaleDateString("en-IN", { day: "numeric", month: "short" }); };
 
-let TOKEN = null, ME = null, CFG = null, TPL = [];
+const DATA = "https://api.github.com/repos/gemseducationindia/whatsapp-journeys/contents/data.json?ref=wa-data";
+const ENGINE_PUB = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAy2IcJ4/TTVzi5e58rMx3DLUe5iOTYIrFwDO6TWDLcizvGWzR98Ks7LOrOLpy5x7EcF73+IsZFLkE1dNHPaWpCP7xmegvspWsLrvU1kgjgTID+wotjC8gSSPxJA6eu7zpNZ3ZoKLTRi93ZKSsdf23R37OPyiOyOW3imvE1jHFBb72Y589RvIcwzO4qRpNP1caT/PGYTjjvuAxCFmjAuRL3NBtHWBzs3dzezr0qFtq25esDapO+T9grairw0tPuQ2+sbap6zcW5Mu/eYbkxE+OxI5unX0dsIrpySeXruQ4wQh1JWwLmlXwi0Us2eULJL2vKV16KeCfDJ9OtJ1ngJOJXQIDAQAB";
+const CMD_WF = "https://api.github.com/repos/gemseducationindia/whatsapp-journeys/actions/workflows/wa-cmd.yml/dispatches";
+let ME = null, CFG = null, TPL = [], V = null, ADM = null, PK = null, UID = "", ACCESS = null, AT = "";
 
+async function openBox(box) {
+  const w = box && box.k && box.k[UID];
+  if (!w) return null;
+  const k = await crypto.subtle.importKey("raw", await crypto.subtle.decrypt({ name: "RSA-OAEP" }, PK, b64(w)), "AES-GCM", false, ["decrypt"]);
+  const c = b64(box.c);
+  let raw = await crypto.subtle.decrypt({ name: "AES-GCM", iv: c.slice(0, 12) }, k, c.slice(12));
+  if (box.z) raw = await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+  return JSON.parse(utf8(raw));
+}
+let DJ = null;
+// GitHub API, not raw.githubusercontent.com (that copy can be minutes old); with the portal token when this login has it
+const getData = () => fetch(DATA + "&t=" + Date.now(), { cache: "no-store", headers: { Accept: "application/vnd.github.raw+json", ...(ACCESS && ACCESS.pat ? { Authorization: "Bearer " + ACCESS.pat } : {}) } });
+async function loadData() {
+  const r = await getData();
+  if (!r.ok) throw new Error("No data published yet");
+  DJ = await r.json();
+  let v = null, adm = null;
+  for (const bx of DJ.boxes) { if (!bx.k[UID]) continue; const o = await openBox(bx); if (o && o.overview) v = o; else if (o) adm = o; }
+  if (!v) throw new Error("This login has no access to the WhatsApp portal");
+  V = v; ADM = adm; AT = DJ.at;
+  ACCESS = DJ.access && DJ.access[UID] ? await openBox(DJ.access[UID]) : null;
+  CFG = { role: ME.role, switch: V.settings.master_switch, rates: V.rates, territories: V.territories, statuses: V.statuses, deal_statuses: V.deal_statuses, sources: V.sources };
+  ME.switch = CFG.switch;
+  return V;
+}
+async function sealFor(obj) {
+  const pub = await crypto.subtle.importKey("spki", b64(ENGINE_PUB), OAEP, false, ["encrypt"]);
+  const raw = crypto.getRandomValues(new Uint8Array(32)), iv = crypto.getRandomValues(new Uint8Array(12));
+  const k = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt"]);
+  const c = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, k, enc(JSON.stringify(obj))));
+  const all = new Uint8Array(12 + c.length); all.set(iv); all.set(c, 12);
+  const s = (u8) => btoa(String.fromCharCode(...u8));
+  let cs = ""; for (let i = 0; i < all.length; i += 8192) cs += String.fromCharCode(...all.subarray(i, i + 8192));
+  return JSON.stringify({ k: s(new Uint8Array(await crypto.subtle.encrypt({ name: "RSA-OAEP" }, pub, raw))), c: btoa(cs) });
+}
+// a change: sent sealed to the engine through a GitHub job; the page waits for its result in the next published data
+async function send(action, data, pat) {
+  pat = pat || (ACCESS && ACCESS.pat);
+  if (!pat) throw new Error(ME.role === "admin" ? "Changes are not set up yet: paste the GitHub token in Settings" : "Changes are not set up yet: ask an admin");
+  const req = Math.random().toString(36).slice(2, 12);
+  const payload = await sealFor({ ...data, action, u: UID, sig: ACCESS ? ACCESS.sig : "", req });
+  if (payload.length > 60000) throw new Error("Too large to send in one go");
+  const r = await fetch(CMD_WF, { method: "POST", headers: { Authorization: "Bearer " + pat, Accept: "application/vnd.github+json" }, body: JSON.stringify({ ref: "main", inputs: { data: payload } }) });
+  if (!r.ok) throw new Error(r.status === 401 || r.status === 403 ? "The GitHub token is not valid any more: ask an admin" : "GitHub did not take the change (" + r.status + ")");
+  toast("Sending… this takes about a minute");
+  const t0 = Date.now();
+  while (Date.now() - t0 < 240000) {
+    await new Promise((s) => setTimeout(s, 6000));
+    try { const j = await (await getData()).json(); if (j.done && j.done[req]) { await loadData(); const d = V.done[req] || j.done[req]; if (!d.ok) throw new Error(d.msg || "Refused"); banner(); return d.msg; } }
+    catch (e) { if (e.message && !/JSON|fetch/i.test(e.message)) throw e; }
+  }
+  throw new Error("Still working: refresh in a minute to see the change");
+}
+const WRITES = ["settings", "journey_save", "journey_toggle", "journey_delete", "journey_enrol", "blast_create", "blast_status", "reply", "pause", "optout", "test", "template_create", "template_sync"];
+const monthOk = (m, a) => (!a.created_from || m >= a.created_from.slice(0, 7)) && (!a.created_to || m <= a.created_to.slice(0, 7));
 async function api(action, data = {}) {
-  const r = await fetch("/api/method/gems_waj", { method: "POST", credentials: "omit", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ action, token: TOKEN, ...data }) });
-  let j = {}; try { j = await r.json(); } catch (e) {}
-  if (j._server_messages) { let m = "Error"; try { m = JSON.parse(JSON.parse(j._server_messages)[0]).message; } catch (e) {} throw new Error(String(m).replace(/<[^>]+>/g, "")); }
-  if (!r.ok) throw new Error(j.exc_type || ("CRM error " + r.status));
-  const m = j.message;
-  if (m && m.error) { if (m.code === 401) { signOut(); } throw new Error(m.error); }
-  return m;
+  if (action === "settings" && data.set) { await send("settings", data); return api("settings"); }
+  if (WRITES.includes(action) && action !== "settings") {
+    const msg = await send(action, data);
+    return { name: msg, status: msg, added: msg, total: "", checked: "", updated: "" };
+  }
+  if (!V) await loadData();
+  switch (action) {
+    case "me": return CFG;
+    case "overview": return { ...V.overview[data.days || 30], meta: V.meta, rates: V.rates, switch: V.settings.master_switch, engine_log: V.engine_log, runs: V.runs_by_status };
+    case "templates": return V.templates;
+    case "journeys": return V.journeys;
+    case "journey_runs": return V.journey_runs[data.name] || [];
+    case "blasts": return V.blasts;
+    case "inbox": return V.inbox;
+    case "thread": return V.threads[data.phone] || { msgs: [], lead: null, runs: [], opted_out: 0, window_open: 0 };
+    case "contacts": { const q = String(data.q || "").toLowerCase().trim(); return V.contacts.filter((c) => !q || (c.lead_name + " " + c.phone10 + " " + c.name).toLowerCase().includes(q)).slice(0, 300); }
+    case "settings": return { ...V.settings, last_engine: V.last_engine, engine_log: V.engine_log, optouts: V.optouts, access: ME.role === "admin" && ADM ? ADM.access.map((a) => ({ label: a.role === "campus" ? a.campuses.map((t) => short(t)).join(", ") : a.role === "admin" ? "Admin login" : "All campuses login", role: a.role, last_seen: null })) : [], pat_set: ADM && ADM.pat_set };
+    case "audience": {
+      const a = data.audience || {}, T = new Set(a.campuses || []), S = new Set(a.statuses || []), K = new Set(a.skip_sources || []);
+      let n = 0; const bc = {};
+      for (const [t, st, src, m, c] of V.audience) {
+        if (T.size && !T.has(t)) continue; if (S.size ? !S.has(st) : ["Lost", "Junk"].includes(st)) continue;
+        if (K.has(src) || !monthOk(m, a)) continue; n += c; bc[t] = (bc[t] || 0) + c;
+      }
+      const cat = (V.templates.find((x) => x.name === data.template) || {}).category;
+      return { count: n, cost: Math.round(n * (cat === "MARKETING" ? V.rates.MARKETING : V.rates.UTILITY)), by_campus: bc };
+    }
+  }
+  throw new Error("Unknown action");
 }
 const safe = (fn) => async (...a) => { try { return await fn(...a); } catch (e) { toast(e.message); } };
 
-// ---------------- sign in ----------------
+// ---------------- sign in (same logins as the Reports Hub) ----------------
 async function signIn(user, pass) {
   const uid = hex(await crypto.subtle.digest("SHA-256", enc("gems-productivity:" + user.trim().toLowerCase()))).slice(0, 32);
   const L = await (await fetch(LOGINS + "?t=" + Date.now(), { cache: "no-store" })).json();
   const e = L[uid]; if (!e) throw new Error("Username or password is wrong");
-  let pk;
   try {
     const base = await crypto.subtle.importKey("raw", enc(pass), "PBKDF2", false, ["deriveBits"]);
     const raw = await crypto.subtle.deriveBits({ name: "PBKDF2", salt: b64(e.salt), iterations: e.iter, hash: "SHA-256" }, base, 256);
     const kek = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["decrypt"]);
     const kb = b64(e.key);
     const inner = JSON.parse(utf8(await crypto.subtle.decrypt({ name: "AES-GCM", iv: kb.slice(0, 12) }, kek, kb.slice(12))));
-    pk = await crypto.subtle.importKey("pkcs8", b64(inner.pk), OAEP, false, ["decrypt"]);
+    PK = await crypto.subtle.importKey("pkcs8", b64(inner.pk), OAEP, false, ["decrypt"]);
   } catch (err) { throw new Error("Username or password is wrong"); }
-  TOKEN = null;
-  const box = await api("box", { uid });
-  TOKEN = utf8(await crypto.subtle.decrypt({ name: "RSA-OAEP" }, pk, b64(box.sealed)));
-  try { localStorage.setItem(KEY, JSON.stringify({ t: TOKEN, u: user.trim(), exp: Date.now() + 12 * 3600e3 })); } catch (e) {}
+  if (e.service || e.campuses === "counsellor") throw new Error("This login has no access to the WhatsApp portal");
+  UID = uid;
+  ME = { role: e.admin ? "admin" : (e.campuses === "all" || (e.campuses === "central" && e.manager)) ? "all" : "campus", scope: Array.isArray(e.campuses) ? e.campuses : "all" };
+  await loadData();
   return user.trim();
 }
-function signOut() { try { localStorage.removeItem(KEY); } catch (e) {} TOKEN = null; $("#app").hidden = true; $("#gate").hidden = false; }
+function signOut() { PK = null; V = null; ME = null; UID = ""; ACCESS = null; $("#app").hidden = true; $("#gate").hidden = false; }
 $("#signin").addEventListener("submit", async (ev) => {
   ev.preventDefault(); $("#err").textContent = ""; const b = $("#go"); b.disabled = true; b.textContent = "Signing in…";
   try { const u = await signIn($("#user").value, $("#pass").value); $("#pass").value = ""; await start(u); }
@@ -59,19 +137,20 @@ $("#signin").addEventListener("submit", async (ev) => {
 $("#signout").addEventListener("click", signOut);
 
 async function start(user) {
-  ME = await api("me"); CFG = ME;
   $("#gate").hidden = true; $("#app").hidden = false;
   $("#mename").textContent = user + (ME.role === "admin" ? " · admin" : ME.role === "campus" ? " · " + (ME.scope || []).length + " campus" : "");
   $$('[data-admin]').forEach((x) => (x.hidden = ME.role !== "admin"));
   banner();
   const v = (location.hash || "#dash").slice(1);
   go(["dash", "inbox", "contacts", "blasts", "journeys", "templates", "settings"].includes(v) ? v : "dash");
-  inboxBadge(); setInterval(inboxBadge, 60000);
+  inboxBadge();
+  setInterval(async () => { try { const old = AT; await loadData(); if (AT !== old) { banner(); inboxBadge(); const cur = (location.hash || "#dash").slice(1); if (["dash", "inbox"].includes(cur)) (loaders[cur] || (() => {}))(); } } catch (e) {} }, 120000);
 }
 function banner() {
   const b = $("#banner");
-  if (!ME.switch) { b.hidden = false; b.textContent = "Master switch is OFF: journeys and broadcasts send nothing. Inbox replies and test messages still work."; }
-  else b.hidden = true;
+  const off = !V.settings.master_switch, wr = !ACCESS;
+  b.hidden = !off && !wr;
+  b.textContent = (off ? "Master switch is OFF: journeys and broadcasts send nothing. " : "") + (wr ? "View only for now: changes are not set up yet." : "") + "  Data as of " + dt(AT) + ".";
 }
 
 // ---------------- navigation ----------------
@@ -100,7 +179,7 @@ loaders.dash = safe(async () => {
   const m = d.meta || {};
   const q = { GREEN: "ok", YELLOW: "warn", RED: "bad" }[m.quality] || "";
   $("#meta").innerHTML = m.error ? `<p class="muted">Meta did not answer: ${esc(m.error)}</p>` : `<dl class="kv"><dt>Number</dt><dd>${esc(m.phone)}</dd><dt>Display name</dt><dd>${esc(m.name)} <span class="pill">${esc(m.name_status || "")}</span></dd><dt>Quality</dt><dd><span class="pill ${q}">${esc(m.quality)}</span></dd><dt>Daily limit</dt><dd>${esc(String(m.tier || "").replace("TIER_", "").replace("K", ",000"))} new conversations</dd><dt>Throughput</dt><dd>${esc(m.throughput || "")}</dd><dt>Engine</dt><dd>${d.switch ? '<span class="pill ok">On</span>' : '<span class="pill warn">Master switch off</span>'} <span class="small muted">${esc(d.engine_log || "")}</span></dd></dl>`;
-  $("#ttop").innerHTML = "<tr><th>Template</th><th class=num>Sent</th><th class=num>Delivered</th><th class=num>Read</th><th class=num>Failed</th></tr>" + d.top.map((t) => `<tr><td>${esc(String(t.template).replace(/-en$/, ""))}</td><td class=num>${n0(t.sent)}</td><td class=num>${pct(t.dlv, t.sent)}</td><td class=num>${pct(t.rd, t.sent)}</td><td class=num>${n0(t.fl)}</td></tr>`).join("");
+  $("#ttop").innerHTML = "<tr><th>Template</th><th class=num>Sent</th><th class=num>Delivered</th><th class=num>Read</th><th class=num>Failed</th></tr>" + d.top.map((t) => `<tr><td>${esc(String(t.template).replace(/-(en)?$/, ""))}</td><td class=num>${n0(t.sent)}</td><td class=num>${pct(t.dlv, t.sent)}</td><td class=num>${pct(t.rd, t.sent)}</td><td class=num>${n0(t.fl)}</td></tr>`).join("");
   $("#tcamp").innerHTML = "<tr><th>Campus</th><th class=num>Sent</th><th class=num>Replies</th></tr>" + d.camp.map((c) => `<tr><td>${esc(c.t)}</td><td class=num>${n0(c.sent)}</td><td class=num>${n0(c.inc)}</td></tr>`).join("");
   $("#dfresh").textContent = "Updated " + new Date().toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
 });
@@ -115,7 +194,7 @@ function renderConvs() {
   const q = $("#cvq").value.trim().toLowerCase(), f = $("#cvf").value;
   const rows = CONVS.filter((c) => (!q || (c.ph + " " + (c.info?.lead_name || "")).toLowerCase().includes(q)) && (!f || (f === "paused" ? c.paused : (Date.now() - new Date(String(c.last_in).replace(" ", "T"))) < 864e5)));
   $("#convs").innerHTML = rows.map((c) => { const lm = c.last_msg || {}; const waiting = lm.type === "Incoming";
-    return `<div class="conv ${c.ph === CUR ? "sel" : ""}" data-ph="${esc(c.ph)}"><div class="r"><b>${esc(c.info?.lead_name || c.ph)}</b><span class="small muted">${ago(c.last)}</span></div><div class="m">${lm.type === "Outgoing" ? "You: " : ""}${esc(lm.message || (lm.template ? "Template " + String(lm.template).replace(/-en$/, "") : ""))}</div><div style="margin-top:5px;display:flex;gap:5px;flex-wrap:wrap">${c.info ? `<span class="pill">${esc(short(c.info.territory))}</span>` : '<span class="pill">No lead</span>'}${waiting ? '<span class="pill bad">Waiting</span>' : ""}${c.paused ? '<span class="pill warn">Journey paused</span>' : ""}${c.opted_out ? '<span class="pill">Opted out</span>' : ""}</div></div>`; }).join("") || '<p class="muted pad">No conversations.</p>';
+    return `<div class="conv ${c.ph === CUR ? "sel" : ""}" data-ph="${esc(c.ph)}"><div class="r"><b>${esc(c.info?.lead_name || c.ph)}</b><span class="small muted">${ago(c.last)}</span></div><div class="m">${lm.type === "Outgoing" ? "You: " : ""}${esc(lm.message || (lm.template ? "Template " + String(lm.template).replace(/-(en)?$/, "") : ""))}</div><div style="margin-top:5px;display:flex;gap:5px;flex-wrap:wrap">${c.info ? `<span class="pill">${esc(short(c.info.territory))}</span>` : '<span class="pill">No lead</span>'}${waiting ? '<span class="pill bad">Waiting</span>' : ""}${c.paused ? '<span class="pill warn">Journey paused</span>' : ""}${c.opted_out ? '<span class="pill">Opted out</span>' : ""}</div></div>`; }).join("") || '<p class="muted pad">No conversations.</p>';
 }
 const short = (t) => String(t || "").replace("GEMS Millennium School - ", "GMS ").replace("GEMS School of Excellence - ", "GSE ").replace("GEMS Modern Academy - ", "GMA ");
 $("#cvq").addEventListener("input", renderConvs); $("#cvf").addEventListener("change", renderConvs);
@@ -128,7 +207,7 @@ const openThread = safe(async (ph) => {
   let last = "";
   $("#msgs").innerHTML = t.msgs.map((m) => { const d = String(m.creation).slice(0, 10); const day = d !== last ? `<div class="day">${new Date(d).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" })}</div>` : ""; last = d;
     const who = m.type === "Outgoing" ? (String(m.bulk_message_reference || "").startsWith("waj:") ? "Journey" : String(m.bulk_message_reference || "").startsWith("wab:") ? "Broadcast" : m.owner && m.owner !== "Guest" ? m.owner.split("@")[0] : "") : "";
-    const body = m.message || (m.template ? "📄 " + String(m.template).replace(/-en$/, "") : "[" + (m.content_type || "message") + "]");
+    const body = m.message || (m.template ? "📄 " + String(m.template).replace(/-(en)?$/, "") : "[" + (m.content_type || "message") + "]");
     return day + `<div class="bubble ${m.type === "Outgoing" ? "me" : ""}">${esc(body)}<div class="meta">${esc(who)} ${new Date(String(m.creation).replace(" ", "T")).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })} ${m.type === "Outgoing" ? esc(m.status === "read" ? "✓✓ read" : m.status === "delivered" ? "✓✓" : m.status === "failed" ? "failed" : "✓") : ""}</div></div>`; }).join("");
   $("#msgs").scrollTop = 1e9;
   $("#cin").disabled = !t.window_open; $("#cin").placeholder = t.window_open ? "Reply to the parent" : "24-hour window closed: send a template from Broadcasts or a journey";
@@ -154,14 +233,14 @@ $("#tcon").addEventListener("click", (e) => { const b = e.target.closest("[data-
 // ---------------- templates ----------------
 const FIELDS = [["gems_wa_parent", "Parent name"], ["gems_wa_child", "Child name"], ["gems_wa_grade", "Grade"], ["gems_wa_year", "Academic year"], ["gems_wa_campus", "Campus name"], ["gems_wa_address", "Campus address"], ["gems_wa_map", "Map link"], ["gems_wa_counsellor", "Counsellor"], ["gems_wa_phone", "Counsellor phone"], ["gems_wa_visit", "Visit date/time"], ["gems_wa_callback", "Callback time"], ["gems_wa_fees", "Fees"], ["gems_wa_valid_until", "Offer valid until"], ["gems_wa_docs", "Documents pending"]];
 const fillBody = (body, samples) => esc(body).replace(/\{\{(\d+)\}\}/g, (m, i) => `<span class="var">${esc((samples || [])[i - 1] || "{{" + i + "}}")}</span>`);
-const tplLabel = (t) => t.template_name || String(t.name).replace(/-en$/, "");
+const tplLabel = (t) => t.template_name || String(t.name).replace(/-(en)?$/, "");
 async function loadTpl() { TPL = await api("templates"); return TPL; }
 loaders.templates = safe(async () => {
   await loadTpl();
   $("#tgrid").innerHTML = TPL.map((t) => { const st = t.status === "APPROVED" ? "ok" : /REJECT/.test(t.status) ? "bad" : "warn"; const smp = String(t.sample_values || "").split(",");
     return `<div class="tcard"><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><b style="flex:1">${esc(tplLabel(t))}</b><span class="pill ${st}">${esc(t.status || "")}</span><span class="pill ${t.category === "MARKETING" ? "warn" : ""}">${esc((t.category || "").toLowerCase())}</span></div><div class="phone"><div class="bubble">${t.header ? `<b>${esc(t.header)}</b>\n` : ""}${fillBody(t.template, smp)}${t.footer ? `\n<span class="small muted">${esc(t.footer)}</span>` : ""}${(t.buttons || []).length ? `<div class="btns">${t.buttons.map((b) => esc(b.button_label)).join(" · ")}</div>` : ""}</div></div><div class="small muted">Sent ${n0(t.sent)} · delivered ${pct(t.dlv, t.sent)} · read ${pct(t.rd, t.sent)}${t.last_sent ? " · last " + ago(t.last_sent) : ""}</div>${t.status === "APPROVED" && ME.role !== "campus" ? `<div><button class="btn sm" data-test="${esc(t.name)}">Send test to my number</button></div>` : ""}</div>`; }).join("");
 });
-$("#tsync").addEventListener("click", safe(async () => { const r = await api("template_sync"); toast(`Checked ${r.checked} templates on Meta, ${r.updated} updated`); loaders.templates(); }));
+$("#tsync").addEventListener("click", safe(async () => { const r = await api("template_sync"); toast("Template status refreshed from the CRM"); loaders.templates(); }));
 $("#tgrid").addEventListener("click", safe(async (e) => { const b = e.target.closest("[data-test]"); if (!b) return;
   const ph = await promptBox("Send a test of this template to which mobile number? It uses the CRM test lead's details.", "10-digit mobile"); if (!ph) return;
   await api("test", { template: b.dataset.test, phone: ph }); toast("Test sent to " + ph); }));
@@ -201,7 +280,7 @@ function audienceForm(id) {
   const terr = CFG.territories || [];
   return `<div class="form" id="${id}"><label>Campuses</label><div class="chips">${terr.map((t) => `<label><input type="checkbox" data-a="campuses" value="${esc(t)}">${esc(short(t))}</label>`).join("")}</div>
   <label>Lead status (none = all except Lost/Junk)</label><div class="chips">${CFG.statuses.map((t) => `<label><input type="checkbox" data-a="statuses" value="${esc(t)}">${esc(t)}</label>`).join("")}</div>
-  <div class="row"><div><label>Created from</label><input type="date" data-a="created_from"></div><div><label>Created to</label><input type="date" data-a="created_to"></div><div><label>Leave out source</label><select data-a="skip"><option value='["Physical form"]'>Physical form (bulk imports)</option><option value="[]">Nothing</option></select></div></div></div>`;
+  <div class="row"><div><label>Created from (month)</label><input type="month" data-a="created_from"></div><div><label>Created to (month)</label><input type="month" data-a="created_to"></div><div><label>Leave out source</label><select data-a="skip"><option value='["Physical form"]'>Physical form (bulk imports)</option><option value="[]">Nothing</option></select></div></div></div>`;
 }
 const readAudience = (id) => { const r = $("#" + id), a = { campuses: [], statuses: [] };
   $$("[data-a=campuses]:checked", r).forEach((x) => a.campuses.push(x.value)); $$("[data-a=statuses]:checked", r).forEach((x) => a.statuses.push(x.value));
@@ -211,7 +290,7 @@ const readAudience = (id) => { const r = $("#" + id), a = { campuses: [], status
 loaders.blasts = safe(async () => {
   const r = await api("blasts");
   $("#tbl").innerHTML = "<tr><th>Broadcast</th><th>Template</th><th>Status</th><th>When</th><th class=num>Parents</th><th class=num>Sent</th><th class=num>Delivered</th><th class=num>Read</th><th class=num>Failed</th><th>By</th><th></th></tr>" + r.map((b) => { const l = b.live || {};
-    return `<tr><td><b>${esc(b.title)}</b></td><td class="small">${esc(String(b.template).replace(/-en$/, ""))}</td><td><span class="pill ${b.status === "Done" ? "ok" : b.status === "Sending" ? "c" : b.status === "Cancelled" ? "" : "warn"}">${esc(b.status)}</span></td><td class="small">${b.scheduled_at ? dt(b.scheduled_at) : b.status === "Draft" ? "" : "As soon as possible"}</td><td class=num>${n0(b.total)}</td><td class=num>${n0(l.n || 0)}</td><td class=num>${pct(l.dlv, l.n)}</td><td class=num>${pct(l.rd, l.n)}</td><td class=num>${n0(l.fl || 0)}</td><td class="small muted">${esc(b.created_by_login || "")}</td><td>${b.status === "Draft" && ME.role !== "campus" ? `<button class="btn sm dark" data-sched="${b.name}">Schedule</button> ` : ""}${["Draft", "Scheduled", "Sending"].includes(b.status) ? `<button class="btn sm red" data-cancel="${b.name}">Cancel</button>` : ""}</td></tr>`; }).join("");
+    return `<tr><td><b>${esc(b.title)}</b></td><td class="small">${esc(String(b.template).replace(/-(en)?$/, ""))}</td><td><span class="pill ${b.status === "Done" ? "ok" : b.status === "Sending" ? "c" : b.status === "Cancelled" ? "" : "warn"}">${esc(b.status)}</span></td><td class="small">${b.scheduled_at ? dt(b.scheduled_at) : b.status === "Draft" ? "" : "As soon as possible"}</td><td class=num>${n0(b.total)}</td><td class=num>${n0(l.n || 0)}</td><td class=num>${pct(l.dlv, l.n)}</td><td class=num>${pct(l.rd, l.n)}</td><td class=num>${n0(l.fl || 0)}</td><td class="small muted">${esc(b.created_by_login || "")}</td><td>${b.status === "Draft" && ME.role !== "campus" ? `<button class="btn sm dark" data-sched="${b.name}">Schedule</button> ` : ""}${["Draft", "Scheduled", "Sending"].includes(b.status) ? `<button class="btn sm red" data-cancel="${b.name}">Cancel</button>` : ""}</td></tr>`; }).join("");
 });
 $("#tbl").addEventListener("click", safe(async (e) => { const s = e.target.closest("[data-sched]"), c = e.target.closest("[data-cancel]");
   if (s) { if (!(await confirmBox("Schedule this broadcast? It starts at the next 10-minute run (9 am-7 pm) once the master switch is on."))) return; await api("blast_status", { name: s.dataset.sched, status: "Scheduled" }); }
@@ -229,8 +308,8 @@ $("#newblast").addEventListener("click", safe(async () => {
   $("#btpl").onchange = pv; pv();
   $("#bcount").onclick = safe(async () => { $("#bres").textContent = "Counting…"; const r = await api("audience", { audience: readAudience("baud"), template: $("#btpl").value }); $("#bres").textContent = `${n0(r.count)} parents · about ₹${n0(r.cost)} in Meta charges · ` + Object.entries(r.by_campus).map(([k, v]) => short(k) + " " + v).join(", "); });
   const save = async (confirm) => { const w = $("#bwhen").value; const blast = { title: $("#bt").value, template: $("#btpl").value, audience: readAudience("baud"), scheduled_at: w ? w.replace("T", " ") + ":00" : "", confirm: confirm ? 1 : 0 };
-    if (confirm) { const r = await api("audience", { audience: blast.audience, template: blast.template }); if (!(await confirmBox(`Send "${String(blast.template).replace(/-en$/, "")}" to ${n0(r.count)} parents (about ₹${n0(r.cost)})?${CFG.switch ? "" : " The master switch is off, so it waits until it is switched on."}`))) return; }
-    const r = await api("blast_create", { blast }); toast(`${r.status}: ${n0(r.total)} parents`); f.hidden = true; loaders.blasts(); };
+    if (confirm) { const r = await api("audience", { audience: blast.audience, template: blast.template }); if (!(await confirmBox(`Send "${String(blast.template).replace(/-(en)?$/, "")}" to ${n0(r.count)} parents (about ₹${n0(r.cost)})?${CFG.switch ? "" : " The master switch is off, so it waits until it is switched on."}`))) return; }
+    const r = await api("blast_create", { blast }); toast("Saved: " + r.status); f.hidden = true; loaders.blasts(); };
   $("#bdraft").onclick = safe(() => save(false)); if ($("#bgo")) $("#bgo").onclick = safe(() => save(true));
 }));
 
@@ -261,7 +340,7 @@ async function openJourney(j) {
 }
 $("#jback").addEventListener("click", () => loaders.journeys());
 const nodeAt = (p) => { if (p === "trigger") return null; const [a, b, c] = String(p).split("."); return b ? J.steps[+a][b][+c] : J.steps[+a]; };
-const tplName = (n) => String(n || "choose a template").replace(/-en$/, "");
+const tplName = (n) => String(n || "choose a template").replace(/-(en)?$/, "");
 const describe = (n) => n.type === "send" ? ["Send " + tplName(n.template), (TPL.find((t) => t.name === n.template)?.category || "").toLowerCase()] : n.type === "wait" ? [`Wait ${n.amount || 1} ${n.unit || "days"}`, n.until_reply ? "or until the parent replies" : ""] : n.type === "cond" ? [{ status_in: "Lead status is " + (n.value || "…"), deal_status_in: "Deal status is " + (n.value || "…"), replied: "Parent replied?" }[n.check] || "Check", ""] : n.type === "task" ? [n.title || "Task", "assigned to the lead owner"] : n.type === "status" ? ["Set status " + (n.value || "…"), ""] : n.type === "note" ? ["Add note", (n.text || "").slice(0, 40)] : n.type === "handoff" ? ["Hand to counsellor", "journey pauses for this parent"] : ["Exit", ""];
 function nodeHTML(n, p) { const [t, d] = describe(n); return `<div class="node ${SEL === p ? "sel" : ""}" data-n="${p}"><div class="k" style="color:${META[n.type][1]}"><span class="dot" style="background:${META[n.type][1]}"></span>${META[n.type][0]}</div><div class="t">${esc(t)}</div><div class="d">${esc(d)}</div></div>`; }
 const plus = (where) => `<div class="ln"></div><button class="add" data-add="${where}" aria-label="Add a step">+</button><div class="ln"></div>`;
@@ -347,6 +426,8 @@ loaders.settings = safe(async () => {
   <p class="small muted" style="margin-top:14px">Engine: runs every 10 minutes, 9 am-7 pm. Last run ${s.last_engine ? dt(s.last_engine) : "never"}. ${esc(s.engine_log || "")}<br>Opted-out parents: ${n0(s.optouts)}</p>
   ${s.access && s.access.length ? `<h3 style="margin-top:16px">Logins with access</h3><table><tr><th>Login</th><th>Role</th><th>Last used</th></tr>${s.access.map((a) => `<tr><td>${esc(a.label)}</td><td>${esc(a.role)}</td><td class="small">${a.last_seen ? dt(a.last_seen) : "never"}</td></tr>`).join("")}</table>` : ""}</div>`;
   if (!adm) return;
+  $("#sett").insertAdjacentHTML("beforeend", `<div class="form" style="margin-top:14px"><h3>Allow changes from this page</h3><p class="small muted">${s.pat_set ? "Set up. Paste a new token only to replace it." : "Not set up: the page is view only."} Needs a fine-grained GitHub token with Actions: Read and write on gemseducationindia/whatsapp-journeys only. It is shared, encrypted, with the logins above.</p><div style="display:flex;gap:8px"><input id="patin" type="password" placeholder="github_pat_…" style="flex:1"><button class="btn dark" id="patgo">Save token</button></div></div>`);
+  $("#patgo").onclick = safe(async () => { const v = $("#patin").value.trim(); if (!v) return; await send("set_pat", { pat: v }, v); $("#patin").value = ""; toast("Saved. Changes now work for every login."); loaders.settings(); });
   $("#msw").onclick = safe(async () => { const on = !s.master_switch; if (!(await confirmBox(on ? "Turn the master switch ON? Switched-on journeys and scheduled broadcasts will start sending at the next run." : "Turn the master switch OFF? All automatic sending stops at once."))) return; await api("settings", { set: { master_switch: on ? 1 : 0 } }); ME.switch = CFG.switch = on ? 1 : 0; banner(); loaders.settings(); });
   $("#ssave").onclick = safe(async () => { await api("settings", { set: { send_start: +$("#ss").value, send_end: +$("#se").value, daily_cap: +$("#sc").value, per_run: +$("#sb").value } }); toast("Saved"); });
 });
@@ -355,10 +436,5 @@ loaders.settings = safe(async () => {
 function confirmBox(text) { return new Promise((res) => { $("#mbox").innerHTML = `<p style="margin:0">${esc(text)}</p><div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" data-r="0">Cancel</button><button class="btn dark" data-r="1">Yes, go ahead</button></div>`; $("#modal").hidden = false; $("#mbox").onclick = (e) => { const b = e.target.closest("[data-r]"); if (b) { $("#modal").hidden = true; res(b.dataset.r === "1"); } }; }); }
 function promptBox(text, ph) { return new Promise((res) => { $("#mbox").innerHTML = `<p style="margin:0">${esc(text)}</p><input id="pin" placeholder="${esc(ph)}" style="border:1px solid #D2D2D7;border-radius:9px;padding:9px 11px;font-size:16px"><div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" data-r="0">Cancel</button><button class="btn dark" data-r="1">Send</button></div>`; $("#modal").hidden = false; $("#pin").focus(); $("#mbox").onclick = (e) => { const b = e.target.closest("[data-r]"); if (b) { $("#modal").hidden = true; res(b.dataset.r === "1" ? $("#pin").value.trim() : ""); } }; }); }
 
-// ---------------- resume a session ----------------
-(async () => {
-  let s = null; try { s = JSON.parse(localStorage.getItem(KEY)); } catch (e) {}
-  if (s && s.t && s.exp > Date.now()) { TOKEN = s.t; try { await start(s.u); return; } catch (e) { signOut(); } }
-  $("#gate").hidden = false; $("#user").focus();
-})();
+$("#gate").hidden = false; $("#user").focus();
 })();

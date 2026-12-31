@@ -1,15 +1,10 @@
-# GEMS WhatsApp Journeys
+# GEMS WhatsApp journeys
 
-Our own Gallabox-style tool for automated WhatsApp journeys, linked to the GEMS Frappe CRM.
+Gallabox-style WhatsApp portal for GEMS admissions: dashboard, inbox, contacts, broadcasts, journeys, templates.
 
-- `prototype/index.html`: clickable prototype on sample data (31 Dec 2026). Sends nothing and reads no live data.
-
-Status: prototype only. Nothing is live.
-
-## Live portal (CRM)
-
-- URL: https://gemseducation.m.frappe.cloud/whatsapp (not linked from the Reports Hub).
-- Sign in with a Reports Hub login. Admin logins: everything incl. Settings. "All campuses" logins: everything but Settings. School logins: own campuses only; their broadcasts stay Draft until an admin/all login schedules them. Counsellor logins: no access.
-- How it works: `portal/` is a CRM Web Page; it calls the guest API Server Script `gems_waj` (`crm/scripts/api.py`) with a portal token that is sealed to each hub login's public key (`GEMS WA Portal Access`).
-- Engine: Server Script `crm/scripts/engine.py`, cron `*/10 9-18 * * *` (every 10 min, 9 am-7 pm IST). Nothing sends while the master switch (Settings) is off. No daily total cap; per parent max 1 journey message a day (setting).
-- Deploy: `python3 crm/deploy.py plan` then `apply` (needs FRAPPE_API_KEY/SECRET). Never deletes; re-run after a hub login is added.
+- Page: https://gemseducationindia.github.io/whatsapp-journeys/ (GitHub Pages, branch main). Sign in with Reports Hub logins. Nothing is hosted on the CRM.
+- Engine: `wa.py` in GitHub Actions. `wa.yml` (every 10 min, 9 am-7 pm IST, started by a CRM timer once approved) reads the CRM, runs journeys and broadcasts, publishes the page data. `wa-cmd.yml` applies a change made on the page.
+- Data: `wa-state` branch (encrypted state), `wa-data` branch (`data.json`, sealed per hub login: admin and all-campus logins see everything, school logins their campuses only, counsellor logins nothing).
+- Safety: master switch OFF by default, so journeys and broadcasts send nothing until an admin turns it on.
+- Secrets: `CRM_TOKEN`, `WA_SECRET` (`python wa.py keys`, with `wa-pub.txt`), optional `META_WA_TOKEN`. Changes from the page need a fine-grained GitHub token (Actions write on this repo), pasted once by an admin in Settings.
+- `prototype/`: the first sample-data mock-up.

@@ -1,5 +1,4 @@
 /* hide the CRM website chrome on this page */
-header, .navbar, footer, .web-footer, .page-header-wrapper, .page-breadcrumbs, .web-sidebar { display: none !important; }
 .page-content-wrapper, .page_content, .container, main.container, .page-content { max-width: none !important; padding: 0 !important; margin: 0 !important; width: 100% !important; }
 body { background: #F5F5F7 !important; }
 #waj { --navy:#041E42; --cyan:#00A3E0; --cyan-ink:#0077A8; --tint:#E8F6FC; --soft:#F5F5F7; --line:#E5E5EA; --line-2:#D2D2D7; --ink:#1D1D1F; --ink-2:#424245; --muted:#6E6E73; --ok:#1E8E3E; --ok-tint:#E6F4EA; --warn:#B26A00; --warn-tint:#FFF4E0; --bad:#C4302B; --bad-tint:#FCEBEA; --wa:#128C4A;

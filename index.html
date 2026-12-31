@@ -1,315 +1,110 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>GEMS WhatsApp Journeys (prototype)</title>
-<meta name="claude:search" content="Clickable prototype of a WhatsApp messaging journeys tool linked to a school admissions CRM, on sample data. Tabs for a journeys list with on/off switches, a visual step builder with template previews, a shared inbox with bot handover, approved templates and reports. Similar to Gallabox or WATI journey builders.">
-<link rel="icon" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAAXNSR0IArs4c6QAAAERlWElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAIKADAAQAAAABAAAAIAAAAACshmLzAAAD6klEQVRYCb2XWUgVYRTHz8zVFMtKNHMF054KCgypB8ugqEChlTYQfCkiKpTsJR+CwDa0/SEUKhRsoc2wnupB8KEyVIIiglRwXyhcc5s7ff+j3zBz7x1nJqoDl7nzLef3/7bznVHIi1V37idd2UoKZYlfui9MXYzu2ox/mHRqFb9GUvQ3lJ/y2K1bxbFh9UAiKZO3fWG+PSXpkbQlOZJWLVYoblGEpevg6CR9GdbpbdcElbZOCFHaM9IjTlD+sh5LQ08vVV0Vvoc9el3bmO7V0Ad9SfjwxOTGGHVV189LTUNeuUHt4QO+CD5dmWgI5R/6JoKc/WkBfPFsOIqYgw+MuIN3dPa51uROhJgqtyMHnJQ8vexGjScRvBwhl0JsFrdrzvDYvXrSqnydxNOLiLk9YWzM2WOIqQ+f6Z45kBBSm7mws6ufUtcep6TlUbQg3MdV7Z8GxbGrJVVVzU1t/4c96iVtOiwJR3S2hzjntes5pth2QkUo+NS0Rmlr4lzD4YdZgon/LABBJjctCu+2Zgf/NaVRY8Md7veirp7qG5psfcgKsMDEu0oivCLCzWfzwb813+WouHFHEe0uuEWbN52j8psP5nPHdcwUbBWxHeHVztzCP3/vp7SUaF6O4vNPHUUwU7BVXCyI7aHMC3zJwgWGCwhxEsFMwYaA9MCLBZ5wuQTudmw4rLl52jFyM1yqcBLBTMFW5ZUqO+Lp9/vpQmkFxcREGEcN5d1947bwobEpNCGIlOYkAuyQBxfn+VplvWVkABQdyeENh93e8LHDqG/vHKGCfRuoreWeRTCEsIjCGqkp6KlyMhFUPH9BzNJooh+T3AhwCLt68SQ1tXwlvJsNM5K9baW5yPgPtjgF1Ir1DjQ4ldOKOqwzZgXnPCc7k8quHyZEQDN8XeYZHrH0hf7pqbFU/7pcFhlPZgo2BDQikwm0syVHGRq4pjjnEHH61CF6/rLYGDnDRUSUBvjqjHiGhwrRzBRscQr0N0ijAg27FBEO8d4iQkCkiF15OTztXuFgMVOwOQAgWbC7iDBVWdnHWIS8fOBArj2WBRtNmtPIZTu+kA4mKnwKkEC+ah+XdZan7UwI6P0n7/4IDhYnrYI0ewxF9rrz/bAFbH6xE2EOQG5HDr/MQsYsbFaAuJe1KX/llWZ3IgAzmxc4GGCFTtddpGTIF7O3F3I6hmwIaRneNU1zTM2Q7gWmZNZbaC4z6s2NCfrwMI8Y/xF0RkbHKWNFCqUkxwdWB71jMye8+mlkQkENjIK5zNhNcopRux25u7RcqhAiMFWX/8KHCXx4+zCRIvD8D59m1j1ghsv/mI1/+HHqLEAKwfMffJ7/BvFNIcvrEu3+AAAAAElFTkSuQmCC">
-<style>
-:root{--navy:#041E42;--cyan:#00A3E0;--cyan-ink:#0077A8;--tint:#E8F6FC;--bg:#fff;--soft:#F5F5F7;--line:#E5E5EA;--line-2:#D2D2D7;--ink:#1D1D1F;--ink-2:#424245;--muted:#6E6E73;--faint:#A1A1A6;--ok:#1E8E3E;--ok-tint:#E6F4EA;--warn:#B26A00;--warn-tint:#FFF4E0;--bad:#C4302B;--bad-tint:#FCEBEA;--wa:#25D366;--radius:14px;color-scheme:light}
-*{box-sizing:border-box}
-html,body{margin:0;background:var(--soft);color:var(--ink)}
-body{font:14px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","Inter","Segoe UI",sans-serif;-webkit-font-smoothing:antialiased;letter-spacing:-.01em}
-button,input,select,textarea{font:inherit;color:inherit}
-.top{position:sticky;top:0;z-index:30;background:rgba(255,255,255,.9);backdrop-filter:saturate(180%) blur(20px);border-bottom:1px solid var(--line)}
-.bar{max-width:1280px;margin:0 auto;display:flex;align-items:center;gap:22px;padding:10px 20px}
-.logo{display:flex;align-items:center;gap:10px;font-weight:600;color:var(--navy);white-space:nowrap}
-.logo img{width:26px;height:26px;border-radius:6px}
-.tabs{display:flex;gap:4px}
-.tabs button{border:0;background:none;padding:7px 14px;border-radius:980px;cursor:pointer;color:var(--ink-2)}
-.tabs button.on{background:var(--navy);color:#fff}
-.proto{margin-left:auto;font-size:12px;background:var(--warn-tint);color:var(--warn);padding:4px 10px;border-radius:980px;white-space:nowrap}
-main{max-width:1280px;margin:0 auto;padding:22px 20px 60px}
-h2{font-size:24px;font-weight:600;letter-spacing:-.02em;margin:0}
-h3{font-size:16px;font-weight:600;margin:0}
-.sub{color:var(--muted);margin:4px 0 0}
-.head{display:flex;align-items:flex-end;gap:12px;margin-bottom:18px}
-.head .sp{margin-left:auto;display:flex;gap:8px}
-.btn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line-2);background:#fff;border-radius:980px;padding:7px 15px;cursor:pointer;white-space:nowrap}
-.btn.dark{background:var(--navy);border-color:var(--navy);color:#fff}
-.btn.sm{padding:4px 11px;font-size:13px}
-.card{background:#fff;border:1px solid var(--line);border-radius:var(--radius)}
-.kpis{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:18px}
-.kpi{padding:14px 16px}
-.kpi b{display:block;font-size:24px;font-weight:600;letter-spacing:-.02em}
-.kpi span{color:var(--muted);font-size:12px}
-table{width:100%;border-collapse:collapse}
-th{font-weight:500;color:var(--muted);font-size:12px;text-align:left;padding:10px 14px;border-bottom:1px solid var(--line)}
-td{padding:12px 14px;border-bottom:1px solid var(--line);vertical-align:middle}
-tr:last-child td{border-bottom:0}
-tr.click{cursor:pointer}tr.click:hover td{background:#FAFAFC}
-.num{text-align:right;font-variant-numeric:tabular-nums}
-.pill{display:inline-block;font-size:12px;padding:2px 9px;border-radius:980px;background:var(--soft);color:var(--ink-2);white-space:nowrap}
-.pill.ok{background:var(--ok-tint);color:var(--ok)}.pill.warn{background:var(--warn-tint);color:var(--warn)}.pill.bad{background:var(--bad-tint);color:var(--bad)}.pill.c{background:var(--tint);color:var(--cyan-ink)}
-.muted{color:var(--muted)}.small{font-size:12px}
-.sw{position:relative;width:40px;height:24px;border-radius:980px;background:var(--line-2);border:0;cursor:pointer;flex:none;transition:.2s}
-.sw:after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.2);transition:.2s}
-.sw.on{background:var(--ok)}.sw.on:after{left:19px}
-/* builder */
-.bld{display:grid;grid-template-columns:1fr 380px;gap:16px;align-items:start}
-.canvas{padding:24px;min-height:600px;background:#fff radial-gradient(circle,#E5E5EA 1px,transparent 1px) 0 0/18px 18px}
-.flow{display:flex;flex-direction:column;align-items:center}
-.node{width:340px;background:#fff;border:1.5px solid var(--line-2);border-radius:12px;padding:10px 14px;cursor:pointer;position:relative;box-shadow:0 1px 2px rgba(0,0,0,.04)}
-.node:hover{border-color:var(--cyan)}
-.node.sel{border-color:var(--cyan);box-shadow:0 0 0 4px var(--tint)}
-.node .k{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;display:flex;align-items:center;gap:6px}
-.node .t{margin-top:3px;font-weight:500}
-.node .d{font-size:12px;color:var(--muted);margin-top:2px}
-.node .n{position:absolute;right:12px;top:10px;font-size:12px;color:var(--muted)}
-.k.trigger{color:#7A3FD1}.k.send{color:#128C4A}.k.wait{color:var(--warn)}.k.cond{color:var(--cyan-ink)}.k.crm{color:var(--navy)}.k.exit{color:var(--bad)}.k.human{color:#B0306A}
-.dot{width:8px;height:8px;border-radius:50%;display:inline-block}
-.link{width:2px;height:22px;background:var(--line-2);position:relative}
-.add{width:22px;height:22px;border-radius:50%;border:1px solid var(--line-2);background:#fff;color:var(--muted);cursor:pointer;line-height:18px;padding:0;margin:-2px 0}
-.add:hover{border-color:var(--cyan);color:var(--cyan-ink)}
-.branches{display:flex;gap:28px;align-items:flex-start;position:relative;padding-top:0}
-.branch{display:flex;flex-direction:column;align-items:center}
-.branch .lbl{font-size:11px;font-weight:600;padding:2px 8px;border-radius:980px;margin-bottom:0}
-.branch .node{width:260px}
-.yes{background:var(--ok-tint);color:var(--ok)}.no{background:var(--bad-tint);color:var(--bad)}
-.panel{padding:18px;position:sticky;top:70px}
-.panel label{display:block;font-size:12px;color:var(--muted);margin:12px 0 4px}
-.panel input,.panel select,.panel textarea{width:100%;border:1px solid var(--line-2);border-radius:9px;padding:8px 10px;background:#fff}
-.panel textarea{min-height:70px}
-.phone{margin-top:14px;background:#EFE7DE;border-radius:14px;padding:14px}
-.bubble{background:#fff;border-radius:0 10px 10px 10px;padding:8px 10px;font-size:13px;max-width:92%;box-shadow:0 1px 1px rgba(0,0,0,.08);white-space:pre-wrap}
-.bubble.me{background:#D9FDD3;border-radius:10px 0 10px 10px;margin-left:auto}
-.bubble .btns{border-top:1px solid var(--line);margin-top:8px;padding-top:6px;text-align:center;color:#0A7CFF;font-size:13px}
-.var{background:var(--tint);color:var(--cyan-ink);border-radius:4px;padding:0 3px}
-.menu{position:absolute;z-index:40;background:#fff;border:1px solid var(--line-2);border-radius:12px;box-shadow:0 8px 30px rgba(0,0,0,.12);padding:6px;width:230px}
-.menu button{display:flex;gap:8px;align-items:center;width:100%;text-align:left;border:0;background:none;padding:8px 10px;border-radius:8px;cursor:pointer}
-.menu button:hover{background:var(--soft)}
-.guard{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
-/* inbox */
-.inbox{display:grid;grid-template-columns:300px 1fr 300px;height:calc(100vh - 150px);min-height:540px;overflow:hidden}
-.convs{border-right:1px solid var(--line);overflow:auto}
-.conv{padding:12px 14px;border-bottom:1px solid var(--line);cursor:pointer}
-.conv.sel{background:var(--tint)}
-.conv .r{display:flex;justify-content:space-between;gap:8px}
-.conv .m{color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
-.chat{display:flex;flex-direction:column;background:#EFE7DE}
-.chathead{background:#fff;padding:10px 16px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px}
-.msgs{flex:1;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:8px}
-.sys{align-self:center;font-size:11px;background:#FFF8C5;padding:3px 10px;border-radius:8px;color:#5C4B00}
-.compose{display:flex;gap:8px;padding:10px;background:#F0F2F5}
-.compose input{flex:1;border:0;border-radius:980px;padding:9px 14px}
-.side{border-left:1px solid var(--line);padding:16px;overflow:auto}
-.side dl{display:grid;grid-template-columns:90px 1fr;gap:6px 8px;margin:10px 0;font-size:13px}
-.side dt{color:var(--muted)}
-.bar2{height:8px;border-radius:4px;background:var(--soft);overflow:hidden}
-.bar2 i{display:block;height:100%;background:var(--cyan)}
-.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
-.note{font-size:12px;color:var(--muted);margin-top:14px}
-.hidden{display:none!important}
-.toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:var(--navy);color:#fff;padding:10px 18px;border-radius:980px;font-size:13px;opacity:0;transition:.3s;pointer-events:none}
-.toast.show{opacity:1}
-</style>
-</head>
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GEMS WhatsApp</title><meta name="robots" content="noindex">
+<link rel="stylesheet" href="app.css"></head>
 <body>
-<div class="top"><div class="bar">
-  <div class="logo"><img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAAXNSR0IArs4c6QAAAERlWElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAIKADAAQAAAABAAAAIAAAAACshmLzAAAD6klEQVRYCb2XWUgVYRTHz8zVFMtKNHMF054KCgypB8ugqEChlTYQfCkiKpTsJR+CwDa0/SEUKhRsoc2wnupB8KEyVIIiglRwXyhcc5s7ff+j3zBz7x1nJqoDl7nzLef3/7bznVHIi1V37idd2UoKZYlfui9MXYzu2ox/mHRqFb9GUvQ3lJ/y2K1bxbFh9UAiKZO3fWG+PSXpkbQlOZJWLVYoblGEpevg6CR9GdbpbdcElbZOCFHaM9IjTlD+sh5LQ08vVV0Vvoc9el3bmO7V0Ad9SfjwxOTGGHVV189LTUNeuUHt4QO+CD5dmWgI5R/6JoKc/WkBfPFsOIqYgw+MuIN3dPa51uROhJgqtyMHnJQ8vexGjScRvBwhl0JsFrdrzvDYvXrSqnydxNOLiLk9YWzM2WOIqQ+f6Z45kBBSm7mws6ufUtcep6TlUbQg3MdV7Z8GxbGrJVVVzU1t/4c96iVtOiwJR3S2hzjntes5pth2QkUo+NS0Rmlr4lzD4YdZgon/LABBJjctCu+2Zgf/NaVRY8Md7veirp7qG5psfcgKsMDEu0oivCLCzWfzwb813+WouHFHEe0uuEWbN52j8psP5nPHdcwUbBWxHeHVztzCP3/vp7SUaF6O4vNPHUUwU7BVXCyI7aHMC3zJwgWGCwhxEsFMwYaA9MCLBZ5wuQTudmw4rLl52jFyM1yqcBLBTMFW5ZUqO+Lp9/vpQmkFxcREGEcN5d1947bwobEpNCGIlOYkAuyQBxfn+VplvWVkABQdyeENh93e8LHDqG/vHKGCfRuoreWeRTCEsIjCGqkp6KlyMhFUPH9BzNJooh+T3AhwCLt68SQ1tXwlvJsNM5K9baW5yPgPtjgF1Ir1DjQ4ldOKOqwzZgXnPCc7k8quHyZEQDN8XeYZHrH0hf7pqbFU/7pcFhlPZgo2BDQikwm0syVHGRq4pjjnEHH61CF6/rLYGDnDRUSUBvjqjHiGhwrRzBRscQr0N0ijAg27FBEO8d4iQkCkiF15OTztXuFgMVOwOQAgWbC7iDBVWdnHWIS8fOBArj2WBRtNmtPIZTu+kA4mKnwKkEC+ah+XdZan7UwI6P0n7/4IDhYnrYI0ewxF9rrz/bAFbH6xE2EOQG5HDr/MQsYsbFaAuJe1KX/llWZ3IgAzmxc4GGCFTtddpGTIF7O3F3I6hmwIaRneNU1zTM2Q7gWmZNZbaC4z6s2NCfrwMI8Y/xF0RkbHKWNFCqUkxwdWB71jMye8+mlkQkENjIK5zNhNcopRux25u7RcqhAiMFWX/8KHCXx4+zCRIvD8D59m1j1ghsv/mI1/+HHqLEAKwfMffJ7/BvFNIcvrEu3+AAAAAElFTkSuQmCC" alt="">WhatsApp Journeys</div>
-  <nav class="tabs" id="tabs">
-    <button data-v="journeys" class="on">Journeys</button>
-    <button data-v="builder">Builder</button>
-    <button data-v="inbox">Inbox</button>
-    <button data-v="templates">Templates</button>
-    <button data-v="reports">Reports</button>
-  </nav>
-  <span class="proto">Prototype · sample data · sends nothing</span>
-</div></div>
-
-<main>
-<!-- JOURNEYS -->
-<section id="v-journeys">
-  <div class="head"><div><h2>Journeys</h2><p class="sub">Automatic WhatsApp sequences that start from CRM events and write every message back to the lead.</p></div>
-  <div class="sp"><button class="btn dark" data-go="builder">+ New journey</button></div></div>
-  <div class="kpis">
-    <div class="card kpi"><b>2,418</b><span>Parents in a journey now</span></div>
-    <div class="card kpi"><b>11,906</b><span>Messages sent, last 30 days</span></div>
-    <div class="card kpi"><b>91%</b><span>Delivered</span></div>
-    <div class="card kpi"><b>23%</b><span>Replied or tapped a button</span></div>
-    <div class="card kpi"><b>₹4,120</b><span>Meta charges, last 30 days</span></div>
-  </div>
-  <div class="card"><table id="jt"><thead><tr><th>On</th><th>Journey</th><th>Starts when</th><th>Campuses</th><th class="num">In journey</th><th class="num">Sent</th><th class="num">Read</th><th class="num">Replied</th><th class="num">Goal hit</th><th>Owner</th></tr></thead><tbody></tbody></table></div>
-  <p class="note">Switching a journey off stops new parents entering and pauses those already in it. Nothing restarts until it is switched on again.</p>
+<div id="waj">
+<section id="gate">
+  <form id="signin" class="signin" autocomplete="on">
+    
+    <h1>WhatsApp</h1>
+    <p>Sign in with your GEMS Reports Hub login.</p>
+    <div class="fields"><input id="user" name="username" placeholder="Username" autocomplete="username" required><input id="pass" name="password" type="password" placeholder="Password" autocomplete="current-password" required></div>
+    <button class="btn-primary" id="go">Sign in</button>
+    <p class="err" id="err"></p>
+  </form>
 </section>
 
-<!-- BUILDER -->
-<section id="v-builder" class="hidden">
-  <div class="head"><div><h2 id="bt">New enquiry welcome</h2><p class="sub">Click any step to edit it. Use + to add a step.</p></div>
-  <div class="sp"><button class="btn" id="testbtn">Send test to me</button><button class="btn" id="simbtn">Dry run on 20 leads</button><button class="btn dark" id="pubbtn">Publish</button></div></div>
-  <div class="bld">
-    <div class="card canvas"><div class="flow" id="flow"></div></div>
-    <div class="card panel" id="panel"></div>
-  </div>
-</section>
+<section id="app" hidden>
+  <aside class="side">
+    <div class="brand"><span class="dotw"></span>GEMS WhatsApp</div>
+    <nav id="nav">
+      <button data-v="dash" class="on">Dashboard</button>
+      <button data-v="inbox">Inbox <b id="inbadge"></b></button>
+      <button data-v="contacts">Contacts</button>
+      <button data-v="blasts">Broadcasts</button>
+      <button data-v="journeys">Journeys</button>
+      <button data-v="templates">Templates</button>
+      <button data-v="settings">Settings</button>
+    </nav>
+    <div class="me"><span id="mename"></span><button class="link" id="signout">Sign out</button></div>
+  </aside>
+  <main id="main">
+    <div class="banner" id="banner" hidden></div>
 
-<!-- INBOX -->
-<section id="v-inbox" class="hidden">
-  <div class="head"><div><h2>Inbox</h2><p class="sub">Parent replies land here and on the lead in the CRM. Taking over pauses the bot for that parent.</p></div>
-  <div class="sp"><select class="btn" id="inf"><option>All campuses</option><option>GMS Kalyan</option><option>GMS Vikhroli</option><option>GSE Jodhpur</option></select><select class="btn"><option>Assigned to me</option><option>Unassigned</option><option>Bot handling</option></select></div></div>
-  <div class="card inbox">
-    <div class="convs" id="convs"></div>
-    <div class="chat"><div class="chathead" id="chhead"></div><div class="msgs" id="msgs"></div>
-      <div class="compose"><input id="cin" placeholder="Type a reply (free within 24 h of the parent's last message)"><button class="btn dark" id="csend">Send</button></div></div>
-    <div class="side" id="side"></div>
-  </div>
-</section>
+    <!-- DASHBOARD -->
+    <section data-p="dash">
+      <div class="head"><div><h2>Dashboard</h2><p class="sub">Live from the CRM and Meta. <span id="dfresh"></span></p></div>
+        <div class="sp"><select id="ddays" class="btn"><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option></select><button class="btn" id="drefresh">Refresh</button></div></div>
+      <div class="kpis" id="kpis"></div>
+      <div class="grid2">
+        <div class="card pad"><h3>Messages per day</h3><div id="chart" class="chart"></div></div>
+        <div class="card pad"><h3>WhatsApp number (Meta)</h3><div id="meta"></div></div>
+      </div>
+      <div class="grid2">
+        <div class="card"><h3 class="th">Top templates</h3><div class="scroll"><table id="ttop"></table></div></div>
+        <div class="card"><h3 class="th">By campus</h3><div class="scroll"><table id="tcamp"></table></div></div>
+      </div>
+    </section>
 
-<!-- TEMPLATES -->
-<section id="v-templates" class="hidden">
-  <div class="head"><div><h2>Templates</h2><p class="sub">Meta-approved templates read from the CRM. A journey can only send approved templates outside the 24-hour reply window.</p></div>
-  <div class="sp"><button class="btn dark">+ New template</button></div></div>
-  <div class="card"><table id="tt"><thead><tr><th>Template</th><th>Category</th><th>Status</th><th class="num">Cost per message</th><th>Used in</th></tr></thead><tbody></tbody></table></div>
-</section>
+    <!-- INBOX -->
+    <section data-p="inbox" hidden>
+      <div class="inbox card">
+        <div class="convs"><div class="cvhead"><input id="cvq" placeholder="Search name or number"><select id="cvf"><option value="">All</option><option value="open">Replied in last 24 h</option><option value="paused">Journey paused</option></select></div><div id="convs"></div></div>
+        <div class="chat"><div class="chathead" id="chhead"><span class="muted">Pick a conversation</span></div><div class="msgs" id="msgs"></div>
+          <form class="compose" id="compose"><input id="cin" placeholder="Reply (free within 24 h of the parent's last message)" autocomplete="off"><button class="btn dark">Send</button></form></div>
+        <div class="cside" id="cside"></div>
+      </div>
+    </section>
 
-<!-- REPORTS -->
-<section id="v-reports" class="hidden">
-  <div class="head"><div><h2>Reports</h2><p class="sub">Last 30 days. Goal = the CRM status the journey is trying to reach.</p></div></div>
-  <div class="grid2">
-    <div class="card" style="padding:18px"><h3>Funnel: New enquiry welcome</h3><div id="fun" style="margin-top:12px"></div></div>
-    <div class="card" style="padding:18px"><h3>Visits booked from WhatsApp, by campus</h3><div id="camp" style="margin-top:12px"></div></div>
-  </div>
-  <div class="card" style="margin-top:16px"><table id="rt"><thead><tr><th>Journey</th><th class="num">Sent</th><th class="num">Delivered</th><th class="num">Read</th><th class="num">Replied</th><th class="num">Opted out</th><th class="num">Goal hit</th><th class="num">Cost</th><th class="num">Cost per goal</th></tr></thead><tbody></tbody></table></div>
+    <!-- CONTACTS -->
+    <section data-p="contacts" hidden>
+      <div class="head"><div><h2>Contacts</h2><p class="sub">CRM leads with their WhatsApp history. Opted-out parents are never messaged.</p></div>
+        <div class="sp"><input id="cq" class="btn" placeholder="Search name, number or lead ID"></div></div>
+      <div class="card scroll"><table id="tcon"></table></div>
+    </section>
+
+    <!-- BROADCASTS -->
+    <section data-p="blasts" hidden>
+      <div class="head"><div><h2>Broadcasts</h2><p class="sub">Send one approved template to a CRM audience. Sends in batches every 10 minutes, 9 am-7 pm.</p></div>
+        <div class="sp"><button class="btn dark" id="newblast">+ New broadcast</button></div></div>
+      <div class="card pad" id="blastform" hidden></div>
+      <div class="card scroll"><table id="tbl"></table></div>
+    </section>
+
+    <!-- JOURNEYS -->
+    <section data-p="journeys" hidden>
+      <div id="jlist">
+        <div class="head"><div><h2>Journeys</h2><p class="sub">Automatic sequences that start from CRM events. Every message is saved on the lead.</p></div>
+          <div class="sp"><button class="btn dark" id="newj">+ New journey</button></div></div>
+        <div class="card scroll"><table id="tj"></table></div>
+      </div>
+      <div id="jedit" hidden>
+        <div class="head"><div><button class="link" id="jback">← All journeys</button><h2><input id="jtitle" class="titlein"></h2></div>
+          <div class="sp"><button class="btn" id="jruns">Parents in journey</button><button class="btn dark" id="jsave">Save</button></div></div>
+        <div class="bld"><div class="card canvas"><div class="flow" id="flow"></div></div><div class="card panel" id="panel"></div></div>
+      </div>
+      <div id="jrunsv" hidden><div class="head"><div><button class="link" id="jrback">← Back to builder</button><h2 id="jrt">Parents</h2></div></div><div class="card scroll"><table id="tjr"></table></div></div>
+    </section>
+
+    <!-- TEMPLATES -->
+    <section data-p="templates" hidden>
+      <div class="head"><div><h2>Templates</h2><p class="sub">Meta templates in the CRM. New ones go to Meta for approval as soon as you submit.</p></div>
+        <div class="sp"><button class="btn" id="tsync">Refresh status from Meta</button><button class="btn dark" id="newt">+ New template</button></div></div>
+      <div class="card pad" id="tform" hidden></div>
+      <div class="tgrid" id="tgrid"></div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section data-p="settings" hidden>
+      <div class="head"><div><h2>Settings</h2><p class="sub">Safety controls for journeys and broadcasts.</p></div></div>
+      <div class="card pad" id="sett"></div>
+    </section>
+  </main>
 </section>
-</main>
+<div class="modal" id="modal" hidden><div class="mbox" id="mbox"></div></div>
 <div class="toast" id="toast"></div>
+</div>
 
-<script>
-const $=s=>document.querySelector(s), esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const toast=m=>{const t=$('#toast');t.textContent=m;t.classList.add('show');clearTimeout(t._);t._=setTimeout(()=>t.classList.remove('show'),2600)};
-const RATE={UTILITY:0.115,MARKETING:0.8631};
-
-const JOURNEYS=[
- {on:1,name:'New enquiry welcome',trig:'Lead created (any source)',camp:'All 12',in:612,sent:3104,read:2390,rep:744,goal:'Visit booked 18%',own:'Central desk'},
- {on:1,name:'Did not pick up (DNP) nudge',trig:'2nd unanswered call',camp:'All 12',in:488,sent:1650,read:1180,rep:402,goal:'Connected 31%',own:'Central desk'},
- {on:1,name:'Visit reminder + directions',trig:'Visit scheduled',camp:'All 12',in:96,sent:1210,read:1102,rep:188,goal:'Visit done 72%',own:'Schools'},
- {on:1,name:'Missed visit rebook',trig:'Visit not marked done by 7 pm',camp:'All 12',in:41,sent:220,read:171,rep:63,goal:'Rebooked 29%',own:'Schools'},
- {on:1,name:'Post-visit to application',trig:'Status = Visit Done',camp:'All 12',in:203,sent:1488,read:1201,rep:290,goal:'Application 22%',own:'Schools'},
- {on:0,name:'Documents pending chaser',trig:'Deal = Application Fee Paid for 3 days',camp:'All 12',in:0,sent:640,read:590,rep:120,goal:'Docs in 41%',own:'Schools'},
- {on:0,name:'Re-engage cold leads (Admissions open)',trig:'No activity 30 days, not Lost',camp:'Kalyan, Vikhroli',in:978,sent:3594,read:2101,rep:310,goal:'Visit booked 4%',own:'Marketing'},
-];
-function renderJ(){
- $('#jt tbody').innerHTML=JOURNEYS.map((j,i)=>`<tr class="click" data-i="${i}"><td><button class="sw ${j.on?'on':''}" data-sw="${i}" aria-label="On or off"></button></td><td><b>${esc(j.name)}</b></td><td class="muted">${esc(j.trig)}</td><td>${esc(j.camp)}</td><td class="num">${j.in.toLocaleString('en-IN')}</td><td class="num">${j.sent.toLocaleString('en-IN')}</td><td class="num">${Math.round(j.read/j.sent*100)}%</td><td class="num">${Math.round(j.rep/j.sent*100)}%</td><td class="num"><span class="pill ok">${esc(j.goal)}</span></td><td class="muted">${esc(j.own)}</td></tr>`).join('');
-}
-document.addEventListener('click',e=>{
- const sw=e.target.closest('[data-sw]');
- if(sw){e.stopPropagation();const j=JOURNEYS[sw.dataset.sw];j.on=!j.on;renderJ();toast(`${j.name}: ${j.on?'switched on':'switched off, parents paused'}`);return}
- const tr=e.target.closest('#jt tr.click');if(tr){$('#bt').textContent=JOURNEYS[tr.dataset.i].name;go('builder');return}
- const g=e.target.closest('[data-go]');if(g)go(g.dataset.go);
-});
-
-/* ---------- builder ---------- */
-const TEMPLATES={
- gems_enquiry_welcome:{cat:'UTILITY',body:'Dear {{parent}}, thank you for your interest in {{campus}}. Your counsellor {{counsellor}} will call you shortly. To book a campus visit, tap below.',btn:'Book a campus visit'},
- gems_visit_request:{cat:'UTILITY',body:'Hello {{parent}}, we would love to show you around {{campus}}. Which day suits you for a short campus visit?',btn:'Saturday · Weekday · Call me'},
- gems_missed_call:{cat:'UTILITY',body:'Dear {{parent}}, we tried calling you about admission for {{child}} at {{campus}}. You can reach {{counsellor}} on {{exotel_phone}} anytime between 9 am and 7 pm.',btn:'Call me back'},
- gems_reengage_admissions_open:{cat:'MARKETING',body:'Dear {{parent}}, admissions for 2027-28 at {{campus}} are now open and seats in {{grade}} are filling fast. Would you like to visit this week?',btn:'Book a visit · Not now'},
- gems_visit_reminder:{cat:'UTILITY',body:'Reminder: your visit to {{campus}} is on {{visit}}. Directions: {{map_url}}. See you soon!',btn:'Get directions'},
-};
-let FLOW=[
- {id:1,type:'trigger',title:'Lead created',desc:'Source: any · Campus: all · Skip Physical form + bulk imports'},
- {id:2,type:'send',title:'Send gems_enquiry_welcome',tpl:'gems_enquiry_welcome',desc:'Utility · ₹0.115'},
- {id:3,type:'wait',title:'Wait 1 day',desc:'Or until the parent replies'},
- {id:4,type:'cond',title:'Visit booked in CRM?',desc:'Lead status = Visit Scheduled',yes:[{id:41,type:'exit',title:'Goal reached, exit',desc:'Hands over to the Visit reminder journey'}],
-  no:[{id:42,type:'send',title:'Send gems_visit_request',tpl:'gems_visit_request',desc:'Quick-reply buttons'},{id:43,type:'wait',title:'Wait 2 days',desc:'Only send 9 am-7 pm'},{id:44,type:'crm',title:'Create CRM task for owner',desc:'"Call parent, no visit yet" · due today'}]},
-];
-const META={trigger:['Trigger','#7A3FD1'],send:['Send WhatsApp','#128C4A'],wait:['Wait','#B26A00'],cond:['If / else','#0077A8'],crm:['Update CRM','#041E42'],human:['Hand to counsellor','#B0306A'],exit:['Exit','#C4302B']};
-let SEL=2;
-const nodeHTML=n=>`<div class="node ${SEL===n.id?'sel':''}" data-n="${n.id}"><div class="k ${n.type}"><span class="dot" style="background:${META[n.type][1]}"></span>${META[n.type][0]}</div><div class="t">${esc(n.title)}</div><div class="d">${esc(n.desc||'')}</div></div>`;
-const plus=(path)=>`<div class="link"></div><button class="add" data-add="${path}" aria-label="Add step">+</button><div class="link"></div>`;
-function renderFlow(){
- let h='';
- FLOW.forEach((n,i)=>{
-  if(i)h+=plus('m'+i);
-  h+=nodeHTML(n);
-  if(n.type==='cond'){
-   h+='<div class="link"></div><div class="branches">'+['yes','no'].map(b=>`<div class="branch"><span class="lbl ${b}">${b==='yes'?'Yes':'No'}</span>${n[b].map((c,j)=>(j?plus(b+j):'<div class="link"></div>')+nodeHTML(c)).join('')}${plus(b+n[b].length)}</div>`).join('')+'</div>';
-  }
- });
- if(FLOW[FLOW.length-1].type!=='cond')h+=plus('m'+FLOW.length);
- $('#flow').innerHTML=h;renderPanel();
-}
-const all=()=>FLOW.flatMap(n=>n.type==='cond'?[n,...n.yes,...n.no]:[n]);
-function fill(s){return esc(s).replace(/\{\{(\w+)\}\}/g,(m,k)=>`<span class="var">${({parent:'Priya Shah',campus:'GEMS Millennium School, Kalyan',counsellor:'Pooja',child:'Aarav',grade:'Grade 1',exotel_phone:'092288 57102',visit:'Sat 3 Jan, 11:00 am',map_url:'maps.app.goo.gl/…'})[k]||k}</span>`)}
-function renderPanel(){
- const n=all().find(x=>x.id===SEL);const p=$('#panel');if(!n){p.innerHTML='<p class="muted">Select a step.</p>';return}
- let h=`<div class="k ${n.type}" style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em">${META[n.type][0]}</div><h3 style="margin-top:4px">${esc(n.title)}</h3>`;
- if(n.type==='trigger')h+=`<label>Start when</label><select><option>Lead created</option><option>Lead status changes to…</option><option>Deal status changes to…</option><option>Call outcome = Did not pick up (2nd time)</option><option>Visit scheduled / missed</option><option>No activity for N days</option><option>Parent messages us (WhatsApp enquiry)</option><option>Added from a CRM list view (one-off blast)</option></select>
-  <label>Campuses</label><select><option>All 12 campuses</option><option>GMS Kalyan</option><option>GMS Vikhroli</option><option>GSE Jodhpur</option></select>
-  <label>Leave out</label><select><option>Physical form + bulk imports, Lost, Junk, opted out</option></select>
-  <div class="guard"><span class="pill c">Max 1 journey message a day per parent</span><span class="pill c">Sends 9 am-7 pm IST only</span><span class="pill c">STOP = opt out</span><span class="pill c">One active journey per parent</span></div>`;
- if(n.type==='send'){const t=TEMPLATES[n.tpl];h+=`<label>Template (approved in CRM)</label><select id="tplsel">${Object.keys(TEMPLATES).map(k=>`<option ${k===n.tpl?'selected':''}>${k}</option>`).join('')}</select>
-  <label>Send from</label><select><option>+91 77387 97874 (CRM number)</option></select>
-  <div class="guard"><span class="pill ${t.cat==='MARKETING'?'warn':'ok'}">${t.cat==='MARKETING'?'Marketing':'Utility'} · ₹${RATE[t.cat]} each</span><span class="pill">Variables from CRM lead</span></div>
-  <div class="phone"><div class="bubble">${fill(t.body)}<div class="btns">${esc(t.btn)}</div></div></div>`}
- if(n.type==='wait')h+=`<label>Wait</label><div style="display:flex;gap:8px"><input value="${/\d+/.exec(n.title)?.[0]||1}" style="width:70px"><select><option>days</option><option>hours</option></select></div><label>Stop waiting early if</label><select><option>Parent replies</option><option>Never</option></select>`;
- if(n.type==='cond')h+=`<label>Check</label><select><option>Lead status = Visit Scheduled</option><option>Parent tapped a button</option><option>Parent replied</option><option>Message read</option><option>Call connected since journey started</option></select>`;
- if(n.type==='crm')h+=`<label>Action</label><select><option>Create task for lead owner</option><option>Set lead status</option><option>Add note</option><option>Reassign lead</option><option>Add to auto dialler list</option></select><label>Text</label><input value="Call parent, no visit yet">`;
- if(n.type==='exit')h+=`<p class="muted small" style="margin-top:10px">The parent leaves this journey. Every message stays on the lead's WhatsApp tab in the CRM.</p>`;
- if(n.type!=='trigger')h+=`<div style="margin-top:16px;display:flex;gap:8px"><button class="btn sm" data-del="${n.id}">Remove step</button></div>`;
- p.innerHTML=h;
- const ts=$('#tplsel');if(ts)ts.onchange=()=>{n.tpl=ts.value;n.title='Send '+ts.value;const c=TEMPLATES[ts.value].cat;n.desc=(c==='MARKETING'?'Marketing':'Utility')+' · ₹'+RATE[c];renderFlow()};
-}
-$('#flow').addEventListener('click',e=>{
- const nd=e.target.closest('[data-n]');if(nd){SEL=+nd.dataset.n;renderFlow();return}
- const a=e.target.closest('[data-add]');if(a){showMenu(a);}
-});
-$('#panel').addEventListener('click',e=>{const d=e.target.closest('[data-del]');if(!d)return;const id=+d.dataset.del;
- FLOW=FLOW.filter(n=>n.id!==id);FLOW.forEach(n=>{if(n.type==='cond'){n.yes=n.yes.filter(x=>x.id!==id);n.no=n.no.filter(x=>x.id!==id)}});SEL=1;renderFlow()});
-let menu;
-function showMenu(a){
- menu?.remove();menu=document.createElement('div');menu.className='menu';
- const r=a.getBoundingClientRect();menu.style.left=(r.left+window.scrollX+28)+'px';menu.style.top=(r.top+window.scrollY-10)+'px';
- menu.innerHTML=['send','wait','cond','crm','human','exit'].map(t=>`<button data-t="${t}"><span class="dot" style="background:${META[t][1]}"></span>${META[t][0]}</button>`).join('');
- document.body.appendChild(menu);
- menu.onclick=e=>{const b=e.target.closest('[data-t]');if(!b)return;const t=b.dataset.t,id=Date.now();
-  const def={send:{title:'Send gems_missed_call',tpl:'gems_missed_call',desc:'Utility · ₹0.115'},wait:{title:'Wait 1 day',desc:'Or until the parent replies'},cond:{title:'Parent replied?',desc:'Any reply since last message',yes:[],no:[]},crm:{title:'Set lead status',desc:'Contacted'},human:{title:'Hand to lead owner',desc:'Bot pauses, chat appears in Inbox'},exit:{title:'Exit',desc:''}}[t];
-  const n={id,type:t,...def},p=a.dataset.add,where=p[0]==='m'?FLOW:FLOW.find(x=>x.type==='cond')[p.startsWith('yes')?'yes':'no'];
-  const idx=+p.replace(/\D/g,'');if(t==='cond'&&where!==FLOW){toast('In the prototype, If / else sits on the main line only');menu.remove();return}
-  where.splice(idx,0,n);SEL=id;menu.remove();renderFlow()};
- setTimeout(()=>document.addEventListener('click',function h(e){if(!menu.contains(e.target)&&e.target!==a){menu.remove();document.removeEventListener('click',h)}}),0);
-}
-$('#testbtn').onclick=()=>toast('In the live tool this sends the journey to your own number only. Prototype: nothing sent.');
-$('#simbtn').onclick=()=>toast('Dry run: 20 sample leads → 20 welcome, 14 visit requests, 6 tasks. Est. cost ₹3.91. Nothing sent.');
-$('#pubbtn').onclick=()=>toast('Publish needs Admin approval in the live tool. Prototype: nothing saved.');
-
-/* ---------- inbox ---------- */
-const CONVS=[
- {n:'Priya Shah',lead:'CRM-LEAD-2026-xxxx1',camp:'GMS Kalyan',grade:'Grade 1',owner:'Pooja Jadhav',st:'New',j:'New enquiry welcome · step 3',bot:1,t:'10:42',un:1,msgs:[['me','Dear Priya Shah, thank you for your interest in GEMS Millennium School, Kalyan. Your counsellor Pooja will call you shortly.','gems_enquiry_welcome'],['them','Hi, what are the fees for grade 1?'],['me','Here is the fee structure for Grade 1 at Kalyan. Would you like to visit the campus?','Bot reply (FAQ)'],['them','Saturday works']]},
- {n:'Rahul Verma',lead:'CRM-LEAD-2026-xxxx2',camp:'GMS Vikhroli',grade:'Nursery',owner:'Mansi',st:'Contacted',j:'DNP nudge · step 2',bot:0,t:'10:15',un:0,msgs:[['me','Dear Rahul, we tried calling you about admission for Anaya at GEMS Millennium School, Vikhroli.','gems_missed_call'],['them','Busy in office, call after 6 please'],['sys','Mansi took over · bot paused'],['me','Sure Rahul, I will call you at 6:15 pm today. Mansi','Mansi']]},
- {n:'Sneha Rathore',lead:'CRM-LEAD-2026-xxxx3',camp:'GSE Jodhpur',grade:'Grade 4',owner:'Anjali',st:'Visit Scheduled',j:'Visit reminder · step 2',bot:1,t:'Yesterday',un:0,msgs:[['me','Reminder: your visit to GEMS School of Excellence, Jodhpur is on Sat 3 Jan, 11:00 am.','gems_visit_reminder'],['them','👍']]},
- {n:'Imran Khan',lead:'CRM-LEAD-2026-xxxx4',camp:'GMS Kalyan',grade:'Jr KG',owner:'Unassigned',st:'New',j:'— (parent messaged first)',bot:1,t:'Yesterday',un:2,msgs:[['them','Hello, is admission open for Jr KG?'],['me','Hello! Yes, admissions for 2027-28 are open. Which campus are you interested in?','Bot · WhatsApp enquiry flow'],['them','Kalyan']]},
-];
-let CS=0;
-function renderInbox(){
- $('#convs').innerHTML=CONVS.map((c,i)=>`<div class="conv ${i===CS?'sel':''}" data-c="${i}"><div class="r"><b>${esc(c.n)}</b><span class="small muted">${c.t}</span></div><div class="m">${esc(c.msgs[c.msgs.length-1][1])}</div><div style="margin-top:5px;display:flex;gap:6px"><span class="pill">${esc(c.camp)}</span>${c.bot?'<span class="pill c">Bot</span>':'<span class="pill ok">Counsellor</span>'}${c.un?`<span class="pill bad">${c.un} new</span>`:''}</div></div>`).join('');
- const c=CONVS[CS];
- $('#chhead').innerHTML=`<b>${esc(c.n)}</b><span class="muted small">${esc(c.lead)}</span><span style="margin-left:auto"></span>${c.bot?'<button class="btn sm dark" id="take">Take over chat</button>':'<button class="btn sm" id="give">Hand back to bot</button>'}`;
- $('#msgs').innerHTML=c.msgs.map(m=>m[0]==='sys'?`<div class="sys">${esc(m[1])}</div>`:`<div class="bubble ${m[0]==='me'?'me':''}">${esc(m[1])}${m[2]?`<div class="small muted" style="margin-top:4px">${esc(m[2])}</div>`:''}</div>`).join('');
- $('#side').innerHTML=`<h3>${esc(c.n)}</h3><dl><dt>Lead</dt><dd style="margin:0"><a class="link" href="#" onclick="return false" style="color:var(--cyan-ink)">${esc(c.lead)} ↗</a></dd><dt>Campus</dt><dd style="margin:0">${esc(c.camp)}</dd><dt>Grade</dt><dd style="margin:0">${esc(c.grade)}</dd><dt>Owner</dt><dd style="margin:0">${esc(c.owner)}</dd><dt>Status</dt><dd style="margin:0">${esc(c.st)}</dd><dt>Journey</dt><dd style="margin:0">${esc(c.j)}</dd></dl>
- <label class="small muted">Quick actions (write to CRM)</label><div style="display:grid;gap:6px;margin-top:6px"><button class="btn sm">Book visit</button><button class="btn sm">Set status</button><button class="btn sm">Assign to…</button><button class="btn sm">Remove from journey</button></div>`;
- $('#take')&&($('#take').onclick=()=>{c.bot=0;c.msgs.push(['sys','You took over · bot paused for this parent']);renderInbox()});
- $('#give')&&($('#give').onclick=()=>{c.bot=1;c.msgs.push(['sys','Handed back to bot']);renderInbox()});
- $('#msgs').scrollTop=1e6;
-}
-$('#convs').addEventListener('click',e=>{const c=e.target.closest('[data-c]');if(c){CS=+c.dataset.c;CONVS[CS].un=0;renderInbox()}});
-$('#csend').onclick=()=>{const v=$('#cin').value.trim();if(!v)return;const c=CONVS[CS];if(c.bot){c.bot=0;c.msgs.push(['sys','You took over · bot paused for this parent'])}c.msgs.push(['me',v,'You (prototype, not sent)']);$('#cin').value='';renderInbox()};
-
-/* ---------- templates (real names from the CRM, 31 Dec 2026) ---------- */
-const TT=[['gems_enquiry_welcome','UTILITY','New enquiry welcome'],['gems_visit_request','UTILITY','New enquiry welcome'],['gems_missed_call','UTILITY','DNP nudge'],['gems_callback_confirmed','UTILITY','DNP nudge'],['gems_visit_confirmed','UTILITY','Visit reminder'],['gems_visit_reminder','UTILITY','Visit reminder'],['gems_campus_location','UTILITY','Visit reminder'],['gems_visit_missed','MARKETING','Missed visit rebook'],['gems_visit_thank_you','UTILITY','Post-visit'],['gems_post_visit_confirm','UTILITY','Post-visit'],['gems_application_next_steps','UTILITY','Post-visit'],['gems_documents_pending','UTILITY','Documents chaser'],['gems_blocking_fee_reminder','UTILITY','—'],['gems_offer_letter_released','UTILITY','—'],['gems_enrolment_welcome','UTILITY','—'],['gems_reengage_admissions_open','MARKETING','Re-engage cold leads'],['gems_superpower_profile','MARKETING','—']];
-$('#tt tbody').innerHTML=TT.map(t=>`<tr><td><b>${t[0]}</b></td><td><span class="pill ${t[1]==='MARKETING'?'warn':''}">${t[1]==='MARKETING'?'Marketing':'Utility'}</span></td><td><span class="pill ok">Approved</span></td><td class="num">₹${RATE[t[1]]}</td><td class="muted">${t[2]}</td></tr>`).join('');
-
-/* ---------- reports ---------- */
-const bar=(l,v,max,s)=>`<div style="margin:8px 0"><div style="display:flex;justify-content:space-between;font-size:13px"><span>${l}</span><b>${s||v.toLocaleString('en-IN')}</b></div><div class="bar2"><i style="width:${v/max*100}%"></i></div></div>`;
-$('#fun').innerHTML=[['Entered',1240],['Welcome delivered',1150],['Read',920],['Replied or tapped',356],['Visit booked',223],['Visit done',151]].map(x=>bar(x[0],x[1],1240)).join('');
-$('#camp').innerHTML=[['GMS Kalyan',64],['GMS Vikhroli',51],['GSE Jodhpur',38],['GSE Lucknow',27],['GMS Indirapuram',22],['GMA Coimbatore',12],['Others',9]].map(x=>bar(x[0],x[1],64)).join('');
-$('#rt tbody').innerHTML=JOURNEYS.map(j=>{const mk=j.name.startsWith('Re-engage')||j.name.startsWith('Missed');const cost=j.sent*(mk?RATE.MARKETING:RATE.UTILITY);const g=Math.max(1,Math.round(j.rep*.55));return `<tr><td>${esc(j.name)}</td><td class="num">${j.sent.toLocaleString('en-IN')}</td><td class="num">${Math.round(j.sent*.93).toLocaleString('en-IN')}</td><td class="num">${j.read.toLocaleString('en-IN')}</td><td class="num">${j.rep}</td><td class="num">${Math.round(j.sent*.004)}</td><td class="num">${g}</td><td class="num">₹${Math.round(cost).toLocaleString('en-IN')}</td><td class="num">₹${(cost/g).toFixed(1)}</td></tr>`}).join('');
-
-/* ---------- nav ---------- */
-function go(v){document.querySelectorAll('main>section').forEach(s=>s.classList.toggle('hidden',s.id!=='v-'+v));document.querySelectorAll('#tabs button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));if(v==='builder')renderFlow();if(v==='inbox')renderInbox();scrollTo(0,0)}
-$('#tabs').onclick=e=>{const b=e.target.closest('button');if(b)go(b.dataset.v)};
-renderJ();
-</script>
-</body>
-</html>
+<script src="app.js"></script>
+</body></html>
