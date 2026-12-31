@@ -1088,7 +1088,10 @@ def chat_pages(cfg):
             j = json.loads(r.read()); sha = j["sha"]; old = json.loads(base64.b64decode(j["content"]))
     except urllib.error.HTTPError as e:
         if e.code != 404: say("chat.json read failed"); return
-    if old is not None and old.get("journeys") == cfg["journeys"]: return
+    if old is not None:   # hand-made test journeys (marked "test") stay until removed by hand
+        cfg = dict(cfg, journeys=cfg["journeys"] + [j for j in old.get("journeys") or [] if j.get("test")])
+        body = json.dumps(cfg, separators=(",", ":"), ensure_ascii=False)
+        if old.get("journeys") == cfg["journeys"]: return
     req = urllib.request.Request(api, method="PUT", headers=h, data=json.dumps({"message": "chat journeys config", "branch": "main",
           "content": base64.b64encode(body.encode()).decode(), **({"sha": sha} if sha else {})}).encode())
     try: urllib.request.urlopen(req, timeout=30).read(); say("chat.json updated")
