@@ -169,12 +169,21 @@ def lg_main(doc, LG_ONLY):
             incs.append({"text": m.message or "", "id": (m.message or "") if m.content_type == "button" else ""})
         if incs: outs = lg_replay(j, incs)[1]
         else: outs = lg_step(j, {"ans": {}, "path": [], "at": ""}, None)[0]
+        if not outs: return
+        rdt = doc.reference_doctype
+        rdn = doc.reference_name
+        if not (rdt and rdn):   # link the chat to the parent's lead (newest lead with this mobile), so it shows on the lead's WhatsApp tab
+            ld = frappe.get_all("CRM Lead", filters={"mobile_no": ["like", "%" + ph]}, fields=["name"], order_by="modified desc", limit_page_length=1)
+            if ld:
+                rdt = "CRM Lead"
+                rdn = ld[0].name
+                frappe.db.set_value("WhatsApp Message", doc.name, {"reference_doctype": rdt, "reference_name": rdn}, update_modified=False)
         for o in outs:
             msg = {"doctype": "WhatsApp Message", "type": "Outgoing", "to": "91" + ph, "message": o["text"], "content_type": "text",
                    "whatsapp_account": doc.whatsapp_account, "bulk_message_reference": "wal:" + j["id"]}
-            if doc.reference_doctype and doc.reference_name:
-                msg["reference_doctype"] = doc.reference_doctype
-                msg["reference_name"] = doc.reference_name
+            if rdt and rdn:
+                msg["reference_doctype"] = rdt
+                msg["reference_name"] = rdn
             if o.get("opts"):
                 msg["content_type"] = "interactive"
                 msg["buttons"] = json.dumps(o["opts"])
