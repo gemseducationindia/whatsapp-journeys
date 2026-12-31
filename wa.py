@@ -6,14 +6,13 @@ and new WhatsApp Templates (submitted to Meta by the CRM's WhatsApp app).
 
   python wa.py run    every 10 min (started by a CRM timer, once Jay OKs it): read CRM, run journeys + broadcasts, publish
   python wa.py cmd    a click on the page (workflow wa-cmd.yml, input WA_DATA sealed to this engine), then publish
-  python wa.py keys   print a new WA_SECRET (one-time setup)
 
-Journeys, runs, broadcasts, opt-outs, settings: state.json on branch wa-state, AES-GCM encrypted with WA_SECRET.
+Journeys, runs, broadcasts, opt-outs, settings: state.json on branch wa-state, AES-GCM encrypted with a key derived from CRM_TOKEN.
 What the page shows: data.json on branch wa-data, sealed per hub login (admins/all-campus logins see all; school logins only
 their campuses; counsellor and service logins get nothing). The repo is PUBLIC: logs print counts only.
 Nothing sends while the master switch is off (default).
 
-Secrets: CRM_TOKEN ("key:secret" of a CRM API user), WA_SECRET (from `wa.py keys`), optional META_WA_TOKEN (number quality).
+Secrets: CRM_TOKEN ("key:secret" of a CRM API user; the engine's own keys are derived from it), optional META_WA_TOKEN.
 """
 import base64, gzip, hashlib, hmac, json, os, re, secrets, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timedelta, timezone
@@ -41,13 +40,26 @@ def say(*a): print(now().strftime("%H:%M:%S"), *a, flush=True)   # public log: c
 
 
 # ---------------- secrets and crypto ----------------
-def secret():
-    s = os.environ.get("WA_SECRET", "")
-    if not s: sys.exit("WA_SECRET is not set")
-    return json.loads(b64d(s))
+def seed():
+    """Everything the engine keeps secret is derived from the CRM_TOKEN secret (one secret to set). New CRM token = new keys:
+    the encrypted state then starts empty and admins paste the GitHub token again."""
+    s = os.environ.get("WA_SECRET") or os.environ.get("CRM_TOKEN", "")
+    if not s.strip(): sys.exit("CRM_TOKEN is not set")
+    return hashlib.sha256(("gems-wa:" + s.strip()).encode()).hexdigest()
 
 
-def _aes(): return hashlib.sha256(("wa-state:" + secret()["s"]).encode()).digest()
+def _aes(): return hashlib.sha256(("wa-state:" + seed()).encode()).digest()
+
+
+def _ec():
+    from cryptography.hazmat.primitives.asymmetric import ec
+    n = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+    return ec.derive_private_key(int(hashlib.sha256(("wa-ec:" + seed()).encode()).hexdigest(), 16) % (n - 1) + 1, ec.SECP256R1())
+
+
+def engine_pub():
+    from cryptography.hazmat.primitives import serialization
+    return b64e(_ec().public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint))
 
 
 def enc_state(obj):
@@ -78,27 +90,17 @@ def seal(obj, keys):
 
 
 def open_cmd(data):
-    """A click from the page: {"k": RSA-OAEP(aes key) to this engine's public key, "c": iv + AES-GCM(JSON)}."""
-    from cryptography.hazmat.primitives import serialization
+    """A change from the page: {"e": its one-time P-256 key, "c": iv + AES-GCM(JSON)} with key SHA-256(ECDH(engine, e))."""
+    from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     box = json.loads(data)
-    pk = serialization.load_der_private_key(b64d(secret()["rsa"]), None)
-    k = pk.decrypt(b64d(box["k"]), _oaep())
+    eph = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), b64d(box["e"]))
+    k = hashlib.sha256(_ec().exchange(ec.ECDH(), eph)).digest()
     c = b64d(box["c"])
     return json.loads(AESGCM(k).decrypt(c[:12], c[12:], None))
 
 
-def login_sig(uid): return hmac.new(secret()["s"].encode(), ("wa-login:" + uid).encode(), hashlib.sha256).hexdigest()[:40]
-
-
-def keys():
-    from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric import rsa
-    k = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    priv = b64e(k.private_bytes(serialization.Encoding.DER, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
-    pub = b64e(k.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo))
-    print("WA_SECRET (Actions secret):", b64e(json.dumps({"s": secrets.token_urlsafe(32), "rsa": priv}).encode()))
-    print("wa-pub.txt (commit):", pub)
+def login_sig(uid): return hmac.new(seed().encode(), ("wa-login:" + uid).encode(), hashlib.sha256).hexdigest()[:40]
 
 
 # ---------------- CRM ----------------
@@ -173,7 +175,7 @@ def _defaults(st):
     st = st or {}
     st.setdefault("settings", {})
     for k, v in DEFAULT_SETTINGS.items(): st["settings"].setdefault(k, v)
-    for k in ("journeys", "runs", "blasts", "optouts", "leads", "msgs", "deals", "done", "sync"): st.setdefault(k, {})
+    for k in ("journeys", "runs", "blasts", "optouts", "leads", "msgs", "deals", "done", "sync", "usage"): st.setdefault(k, {})
     st.setdefault("calls", [])
     return st
 
@@ -316,9 +318,19 @@ def audience(st, a, viewer=None):
 
 
 # ---------------- sending (CRM inserts a WhatsApp Message; its WhatsApp app sends it to Meta) ----------------
+def tpl_has_vars(st, tpl):
+    t = next((x for x in st.get("templates", []) if x["name"] == tpl), {})
+    return bool(re.search(r"\{\{\d+\}\}", (t.get("template") or "") + (t.get("header") or "")) or (t.get("field_names") or "").strip())
+
+
 def send_template(st, tpl, lead_name, phone, ref):
     status, fd = tpl_status(st, tpl)
     if status != "APPROVED": return "template not approved"
+    if not lead_name:   # a new number from an uploaded list: only templates with no details to fill
+        if tpl_has_vars(st, tpl): return "number not in CRM and template needs lead details"
+        crm_insert({"doctype": "WhatsApp Message", "type": "Outgoing", "to": "91" + phone, "message_type": "Template", "use_template": 1,
+                    "template": tpl, "content_type": "text", "whatsapp_account": ACC, "bulk_message_reference": ref})
+        return ""
     fd = fd or "CRM Lead"
     rn = lead_name
     if fd == "CRM Deal":
@@ -509,6 +521,14 @@ def engine(st):
 
 
 # ---------------- who can see what ----------------
+_LC = {}
+
+
+def logins_cache():
+    if "v" not in _LC: _LC["v"] = logins()
+    return _LC["v"]
+
+
 def logins():
     f = os.environ.get("WA_LOGINS_FILE")   # local tests only
     L = json.loads(open(f).read() if f else urllib.request.urlopen(LOGINS_URL + "?t=" + str(int(time.time())), timeout=60).read())
@@ -608,10 +628,10 @@ def views(st, who):
         # broadcasts
         bl = []
         for b in st["blasts"].values():
-            if terrs is not None and not set(b.get("campuses") or []) <= set(terrs): continue
+            if terrs is not None and (not b.get("campuses") or not set(b["campuses"]) <= set(terrs)): continue
             ref = "wab:" + b["id"]
             mm = [m for m in st["msgs"].values() if m.get("bulk_message_reference") == ref]
-            bl.append({k: b.get(k) for k in ("title", "template", "status", "scheduled_at", "total", "created_by_login", "created")} |
+            bl.append({k: b.get(k) for k in ("title", "template", "status", "scheduled_at", "total", "created_by_login", "created", "source", "new_numbers", "note", "by")} |
                       {"name": b["id"], "live": {"n": len(mm), "dlv": sum(m.get("status") in ("delivered", "read") for m in mm),
                                                   "rd": sum(m.get("status") == "read" for m in mm), "fl": sum(m.get("status") == "failed" for m in mm)}})
         bl.sort(key=lambda b: b["created"], reverse=True)
@@ -682,7 +702,7 @@ def meta_info(st):
 
 
 def publish(st):
-    who = logins()
+    who = logins_cache()
     V = views(st, who)
     boxes = []
     for key, view in V.items():
@@ -690,7 +710,9 @@ def publish(st):
             ks = {u: v["pub"] for u, v in who.items() if v["all"]}
             adm = {u: v["pub"] for u, v in who.items() if v["role"] == "admin"}
             boxes.append(seal(view, ks))
-            boxes.append(seal({"access": [{"login": u[:6], "role": v["role"], "campuses": v["terrs"]} for u, v in who.items()], "pat_set": bool(st.get("pat"))}, adm))
+            cut = (datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=60)).strftime("%Y-%m-%dT")
+            boxes.append(seal({"access": [{"login": u[:16], "role": v["role"], "campuses": v["terrs"]} for u, v in who.items()], "pat_set": bool(st.get("pat")),
+                               "usage": sorted([v for v in st.get("usage", {}).values() if v["at"] >= cut], key=lambda v: v["at"], reverse=True)}, adm))
         else:
             ks = {u: v["pub"] for u, v in who.items() if not v["all"] and "|".join(v["terrs"]) == key}
             boxes.append(seal(view, ks))
@@ -698,14 +720,14 @@ def publish(st):
     access = {}
     for u, v in who.items():
         if st.get("pat"): access[u] = seal({"pat": st["pat"], "sig": login_sig(u), "role": v["role"]}, {u: v["pub"]})
-    data = {"at": fmt(now()), "boxes": boxes, "access": access, "done": {k: {"ok": d["ok"]} for k, d in st["done"].items()}}
+    data = {"at": fmt(now()), "engine": engine_pub(), "boxes": boxes, "access": access, "done": {k: {"ok": d["ok"]} for k, d in st["done"].items()}}
     push_branch("wa-data", {"data.json": json.dumps(data, separators=(",", ":"))}, "data")
     say("published %d views, %d logins" % (len(V), len(who)))
 
 
 # ---------------- clicks from the page ----------------
 def command(st, c):
-    who = logins()
+    who = logins_cache()
     u = str(c.get("u") or "")
     me = who.get(u)
     if not me or not hmac.compare_digest(str(c.get("sig") or ""), login_sig(u)):
@@ -715,6 +737,8 @@ def command(st, c):
     edit = me["role"] in ("admin", "all")
     def need(cond, msg):
         if not cond: raise ValueError(msg)
+    if a == "usage":
+        return True, "%d events" % log_events(st, u, c, c.get("ev") or [])
     if a == "set_pat":
         need(me["role"] == "admin", "Only admin logins can do this")
         st["pat"] = str(c["pat"]).strip(); return True, "Saved"
@@ -745,17 +769,37 @@ def command(st, c):
     if a == "journey_enrol":
         need(edit, "Ask an admin login"); j = st["journeys"][c["name"]]
         return True, str(enrol(st, j, [r[0] for r in audience(st, c.get("audience") or {}, me)], t))
-    if a == "blast_create":
+    if a in ("blast_create", "blast_add"):
         b = c["blast"]
-        rec = audience(st, b.get("audience") or {}, me)
-        need(rec, "No parents match this audience")
+        csv = b.get("numbers") is not None
+        if csv:
+            pl, opt, seen, rec = lead_by_phone(st), set(st["optouts"]), set(), []
+            for x in b.get("numbers") or []:
+                ph = ten(x)
+                if len(ph) != 10 or ph in seen or ph in opt: continue
+                seen.add(ph); ln = pl.get(ph); l = st["leads"].get(ln) if ln else None
+                if l and not me["all"] and l[2] not in me["terrs"]: continue   # another campus's lead
+                rec.append([ln or "", ph, l[2] if l else ""])
+        else:
+            rec = audience(st, b.get("audience") or {}, me)
+        if a == "blast_add":
+            bl = st["blasts"][b["name"]]
+            need(bl["status"] == "Draft" and bl.get("by") == u, "Only the draft's creator can add numbers")
+            have = {r[1] for r in bl["recipients"]}
+            bl["recipients"] += [r for r in rec if r[1] not in have]; bl["total"] = len(bl["recipients"])
+            bl["new_numbers"] = sum(1 for r in bl["recipients"] if not r[0])
+            return True, str(bl["total"])
+        need(rec, "No numbers match")
         need(tpl_status(st, b["template"])[0] == "APPROVED", "Template is not approved")
         bid = secrets.token_hex(5)
-        st["blasts"][bid] = {"id": bid, "title": str(b.get("title") or "Broadcast")[:120], "template": b["template"], "audience": b.get("audience"),
-                             "campuses": sorted({r[2] for r in rec}), "recipients": rec, "total": len(rec), "scheduled_at": b.get("scheduled_at") or "",
-                             "status": "Scheduled" if (b.get("confirm") and edit) else "Draft", "sent": 0, "failed": 0, "done": [],
-                             "created_by_login": me["role"] if me["all"] else ", ".join(x.split(" - ")[-1] for x in me["terrs"]), "created": fmt(t)}
-        return True, st["blasts"][bid]["status"]
+        st["blasts"][bid] = {"id": bid, "title": str(b.get("title") or "WhatsApp blast")[:120], "template": b["template"], "audience": b.get("audience"),
+                             "source": "csv" if csv else "crm", "campuses": sorted({r[2] for r in rec if r[2]} | (set() if me["all"] else set(me["terrs"]))),
+                             "recipients": rec, "total": len(rec), "new_numbers": sum(1 for r in rec if not r[0]), "scheduled_at": b.get("scheduled_at") or "",
+                             "status": "Scheduled" if (b.get("confirm") and edit and not b.get("more")) else "Draft", "sent": 0, "failed": 0, "done": [], "by": u,
+                             "created_by_login": c.get("name") or me["role"], "created": fmt(t)}
+        if csv and tpl_has_vars(st, b["template"]) and st["blasts"][bid]["new_numbers"]:
+            st["blasts"][bid]["note"] = "%d numbers are not in the CRM: this template needs lead details, so they will be skipped" % st["blasts"][bid]["new_numbers"]
+        return True, bid + ":" + st["blasts"][bid]["status"]
     if a == "blast_status":
         b = st["blasts"][c["name"]]
         if c["status"] == "Scheduled": need(edit and b["status"] == "Draft", "Only admin or all-campus logins can schedule")
@@ -810,6 +854,45 @@ def command(st, c):
     return False, "Unknown action"
 
 
+# ---------------- who did what (admins only) ----------------
+def _clean(x, n): return re.sub(r"[\x00-\x1f]", " ", str(x or ""))[:n]
+
+
+def log_events(st, u, c, evs):
+    us, n = st.setdefault("usage", {}), 0
+    for ev in evs[:300]:
+        at = _clean(ev.get("at"), 30)
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T[\d:.]+Z?", at): continue
+        rec = {"at": at, "u": u[:16], "name": _clean(c.get("name"), 80), "e": _clean(ev.get("e"), 20), "r": _clean(ev.get("r"), 160),
+               "ip": _clean(ev.get("ip") or c.get("ip"), 45), "loc": _clean(ev.get("loc") or c.get("loc"), 80), "ua": _clean(c.get("ua"), 60)}
+        to = _clean(ev.get("to"), 30)
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}T[\d:.]+Z?", to): rec["to"] = to
+        us[hashlib.sha1((u + at + rec["e"] + rec["r"]).encode()).hexdigest()[:12]] = rec; n += 1
+    cut = (datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=120)).strftime("%Y-%m-%dT")
+    for k in [k for k, v in us.items() if v["at"] < cut]: us.pop(k)
+    return n
+
+
+SUMMARY = {"journey_save": "saved journey", "journey_toggle": "switched journey", "journey_delete": "deleted journey", "journey_enrol": "added parents to journey",
+           "blast_create": "created WhatsApp blast", "blast_add": "added numbers to blast", "blast_status": "changed blast status", "reply": "replied in inbox",
+           "pause": "paused/resumed journeys for a parent", "optout": "marked a parent opted out", "test": "sent a test message", "template_create": "submitted a template",
+           "template_sync": "refreshed templates", "settings": "changed settings", "set_pat": "set the GitHub token"}
+
+
+def describe(st, c, ok, msg):
+    a = c.get("action")
+    r = SUMMARY.get(a, a)
+    if a in ("journey_save", "journey_toggle", "journey_delete", "journey_enrol"):
+        j = c.get("journey") or st["journeys"].get(c.get("name")) or {}
+        r += ": " + str(j.get("title") or c.get("name") or "")[:60] + (" ON" if a == "journey_toggle" and c.get("on") else " OFF" if a == "journey_toggle" else "")
+    elif a in ("blast_create", "blast_add"): r += ": " + str((c.get("blast") or {}).get("title") or "")[:60] + " (%s)" % ("list upload" if (c.get("blast") or {}).get("numbers") is not None else "CRM leads")
+    elif a == "blast_status": r += ": " + str((st["blasts"].get(c.get("name")) or {}).get("title", ""))[:60] + " -> " + str(c.get("status"))
+    elif a in ("reply", "pause", "optout", "test"): r += " (…" + ten(c.get("phone"))[-4:] + ")"
+    elif a == "template_create": r += ": " + str((c.get("tpl") or {}).get("name") or "")[:60]
+    elif a == "settings": r += ": " + ", ".join("%s=%s" % kv for kv in (c.get("set") or {}).items())
+    return r + ("" if ok else " [refused: %s]" % str(msg)[:60])
+
+
 # ---------------- entry points ----------------
 def run():
     st = load_state()
@@ -822,7 +905,7 @@ def run():
 def cmd():
     c = open_cmd(os.environ["WA_DATA"])
     st = load_state()
-    sync(st)
+    if c.get("action") != "usage": sync(st)
     try: ok, msg = command(st, c)
     except (ValueError, KeyError) as e: ok, msg = False, str(e) or "Missing details"
     except RuntimeError as e: ok, msg = False, str(e)
@@ -831,9 +914,11 @@ def cmd():
     cut = fmt(now() - timedelta(days=2))
     st["done"] = {k: v for k, v in st["done"].items() if v["at"] >= cut}
     say("command", c.get("action"), "ok" if ok else "refused")
-    template_buttons(st)
+    if c.get("action") != "usage" and str(c.get("u") or "") in logins_cache():
+        log_events(st, str(c["u"]), c, [{"at": datetime.now(timezone.utc).replace(tzinfo=None).strftime("%Y-%m-%dT%H:%M:%SZ"), "e": "action", "r": describe(st, c, ok, msg)}])
+    if c.get("action") != "usage": template_buttons(st)
     publish(save_state(st))
 
 
 if __name__ == "__main__":
-    {"run": run, "cmd": cmd, "keys": keys}[sys.argv[1] if len(sys.argv) > 1 else "run"]()
+    {"run": run, "cmd": cmd}[sys.argv[1] if len(sys.argv) > 1 else "run"]()

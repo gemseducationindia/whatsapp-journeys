@@ -22,10 +22,11 @@
       <button data-v="dash" class="on">Dashboard</button>
       <button data-v="inbox">Inbox <b id="inbadge"></b></button>
       <button data-v="contacts">Contacts</button>
-      <button data-v="blasts">Broadcasts</button>
+      <button data-v="blasts">WhatsApp blast</button>
       <button data-v="journeys">Journeys</button>
       <button data-v="templates">Templates</button>
       <button data-v="settings">Settings</button>
+      <button data-v="usage" data-admin hidden>Usage</button>
     </nav>
     <div class="me"><span id="mename"></span><button class="link" id="signout">Sign out</button></div>
   </aside>
@@ -66,8 +67,8 @@
 
     <!-- BROADCASTS -->
     <section data-p="blasts" hidden>
-      <div class="head"><div><h2>Broadcasts</h2><p class="sub">Send one approved template to a CRM audience. Sends in batches every 10 minutes, 9 am-7 pm.</p></div>
-        <div class="sp"><button class="btn dark" id="newblast">+ New broadcast</button></div></div>
+      <div class="head"><div><h2>WhatsApp blast</h2><p class="sub">Send one approved template to CRM leads or to an uploaded list of numbers. Sends in batches every 10 minutes, 9 am-7 pm.</p></div>
+        <div class="sp"><button class="btn dark" id="newblast">+ New WhatsApp blast</button></div></div>
       <div class="card pad" id="blastform" hidden></div>
       <div class="card scroll"><table id="tbl"></table></div>
     </section>
@@ -96,8 +97,14 @@
     </section>
 
     <!-- SETTINGS -->
+    <section data-p="usage" hidden>
+      <div class="head"><div><h2>Usage</h2><p class="sub">Who signed in, when they were active and what they did, with IP and rough place. Admin logins only.</p></div>
+        <div class="sp"><select id="uwho"><option value="">Everyone</option></select> <select id="udays"><option value="1">Today</option><option value="7" selected>Last 7 days</option><option value="30">Last 30 days</option><option value="60">Last 60 days</option></select> <select id="ukind"><option value="">All activity</option><option value="action">Changes only</option><option value="signin">Sign-ins only</option></select></div></div>
+      <div class="card"><table id="usum"></table></div>
+      <div class="card" style="margin-top:14px"><table id="ulog"></table></div>
+    </section>
     <section data-p="settings" hidden>
-      <div class="head"><div><h2>Settings</h2><p class="sub">Safety controls for journeys and broadcasts.</p></div></div>
+      <div class="head"><div><h2>Settings</h2><p class="sub">Safety controls for journeys and WhatsApp blasts.</p></div></div>
       <div class="card pad" id="sett"></div>
     </section>
   </main>

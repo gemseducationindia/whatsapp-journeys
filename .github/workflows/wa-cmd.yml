@@ -18,5 +18,4 @@ jobs:
         env:
           WA_DATA: ${{ inputs.data }}
           CRM_TOKEN: ${{ secrets.CRM_TOKEN }}
-          WA_SECRET: ${{ secrets.WA_SECRET }}
           GITHUB_TOKEN: ${{ github.token }}
