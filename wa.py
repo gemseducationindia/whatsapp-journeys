@@ -26,7 +26,7 @@ AUDIT_LOGINS_URL = "https://raw.githubusercontent.com/gemseducationindia/gems-ma
 WA_NUMBER = "917738797874"   # the CRM's WhatsApp API number
 REPO = os.environ.get("GITHUB_REPOSITORY", "gemseducationindia/whatsapp-journeys")
 STOP_WORDS = ("STOP", "UNSUBSCRIBE", "STOP ALL", "OPT OUT", "OPTOUT")
-DEFAULT_SETTINGS = {"master_switch": 0, "send_start": 9, "send_end": 19, "daily_cap": 1, "per_run": 150,
+DEFAULT_SETTINGS = {"master_switch": 0, "send_start": 9, "send_end": 19, "daily_cap": 1, "per_run": 150, "chat_runner": "engine",
                     "cost_marketing": 0.8631, "cost_utility": 0.115}
 TEST_LEAD, TEST_DEAL = "CRM-LEAD-2026-03912", "00092"
 LOG = []
@@ -177,7 +177,7 @@ def _defaults(st):
     st = st or {}
     st.setdefault("settings", {})
     for k, v in DEFAULT_SETTINGS.items(): st["settings"].setdefault(k, v)
-    for k in ("journeys", "runs", "blasts", "optouts", "leads", "msgs", "deals", "done", "sync", "usage", "leadgen", "lg_leads", "lg_sent"): st.setdefault(k, {})
+    for k in ("journeys", "runs", "blasts", "optouts", "leads", "msgs", "deals", "done", "sync", "usage", "leadgen", "lg_leads", "lg_sent", "lg_sess"): st.setdefault(k, {})
     st.setdefault("calls", [])
     return st
 
@@ -762,27 +762,195 @@ def publish(st):
     for u, v in who.items():
         if st.get("pat"): access[u] = seal({"pat": st["pat"], "sig": login_sig(u), "role": v["role"]}, {u: v["pub"]})
     data = {"at": fmt(now()), "engine": engine_pub(), "boxes": boxes, "access": access, "done": {k: {"ok": d["ok"]} for k, d in st["done"].items()}}
-    push_branch("wa-data", {"data.json": json.dumps(data, separators=(",", ":"))}, "data")
+    push_branch("wa-data", {"data.json": json.dumps(data, separators=(",", ":")), "chat.json": json.dumps(lg_public(st), separators=(",", ":"))}, "data")
     say("published %d views, %d logins" % (len(V), len(who)))
 
 
-# ---------------- lead gen: WhatsApp Flows (forms inside WhatsApp) built on the page, answers to a Google Sheet ----------------
-LG_MAX = {"short": 20, "long": 20, "list": 20, "one": 30, "many": 30, "date": 40}   # Meta's label limits per component
-LG_TYPES = {"short": "TextInput", "long": "TextArea", "one": "RadioButtonsGroup", "many": "CheckboxGroup", "list": "Dropdown", "date": "DatePicker"}
-
-
+# ---------------- lead gen: chat journeys (to-and-fro WhatsApp chats with buttons and questions that end in a lead) ----------------
+# Steps: say (message, then next) / ask (free-text question, checked, saved) / pick (buttons or list, each choice branches) /
+#        lead (lead drop: answers go to the Google Sheet) / human (hand the chat to a counsellor) / end.
+LG_STEP_TYPES = ("say", "ask", "pick", "lead", "human", "end")
+LG_KINDS = ("text", "name", "number", "email", "date")
 def lg_slug(x): return re.sub(r"[^a-z0-9]+", "_", str(x or "").lower()).strip("_")[:30] or "q"
+
+
+# ==== chat core: plain Python with no imports, no regex and no names starting with "_", so the very same text runs in the CRM Server Script ====
+LG_RETRY = {"name": "Please type your name.", "number": "Please reply with a number.", "email": "Please type a valid email address.", "text": "Please type your answer.", "date": "Please type a date, e.g. 15 Jan."}
+
+
+def lg_fill(text, ans, keys):
+    s = str(text or "")
+    for k in keys:
+        s = s.replace("{" + k + "}", str(ans.get(k) or ""))
+    return s.replace("  ", " ").replace(" !", "!").replace(" ,", ",")
+
+
+def lg_valid(kind, v):
+    v = str(v or "").strip()
+    if not v or len(v) > 500: return False
+    letters = len([ch for ch in v if ch.isalpha()])
+    digits = len([ch for ch in v if ch.isdigit()])
+    if kind == "name": return letters >= 2 and digits < 4
+    if kind == "number":
+        w = v.replace(" ", "").replace(",", "")
+        return w.isdigit() and len(w) <= 6
+    if kind == "email":
+        parts = v.split("@")
+        return len(parts) == 2 and " " not in v and len(parts[0]) > 0 and "." in parts[1] and len(parts[1].split(".")[-1]) >= 2
+    return True
+
+
+def lg_code(text, codes):
+    """Finds a journey code like KAL1 or KAL1-ADS in a parent's message. Returns [code, source] or None."""
+    up = str(text or "").upper()
+    for code in codes:
+        i = up.find(code)
+        while i >= 0:
+            before = up[i - 1] if i > 0 else " "
+            after = up[i + len(code)] if i + len(code) < len(up) else " "
+            if not before.isalnum() and not after.isalnum():
+                src = ""
+                if after == "-":
+                    j = i + len(code) + 1
+                    while j < len(up) and (up[j].isalnum() or up[j] == "_") and len(src) < 10:
+                        src += up[j]; j += 1
+                return [code, src]
+            i = up.find(code, i + 1)
+    return None
+
+
+def lg_emit(s, sess, keys, out, extra):
+    body = lg_fill(s.get("text"), sess["ans"], keys)
+    if extra: body = extra + "\n\n" + body
+    body = body.strip()
+    if s["type"] == "pick":
+        opts = []
+        for i in range(len(s["opts"])):
+            opts.append({"id": s["id"] + "." + str(i), "title": s["opts"][i]["t"]})
+        out.append({"text": body or "Please choose:", "opts": opts})
+    elif body:
+        out.append({"text": body})
+
+
+def lg_go(j, steps, keys, sess, sid, out, ev):
+    n = 0
+    while sid and sid in steps and n < 25:
+        n += 1
+        s = steps[sid]
+        sess["at"] = sid
+        if sid not in sess["path"]: sess["path"].append(sid)
+        lg_emit(s, sess, keys, out, "")
+        if s["type"] == "ask" or s["type"] == "pick": return
+        if s["type"] == "lead":
+            sess["lead"] = 1; ev.append("lead")
+        if s["type"] == "human":
+            sess["human"] = 1; ev.append("human"); break
+        if s["type"] == "end": break
+        sid = s.get("next") or ""
+    sess["at"] = ""
+    sess["done"] = 1
+
+
+def lg_step(j, sess, inc):
+    """One parent message through a chat journey (inc None = start). Same rules as the page's test chat (app.js lgStep).
+    sess: {at, ans, path, done, lead, human}. Returns [outgoing messages, events]."""
+    steps = {}
+    keys = []
+    for s in j["steps"]:
+        steps[s["id"]] = s
+        if s.get("save"): keys.append(s["save"])
+    out = []
+    ev = []
+    if inc is None or not sess.get("at"):
+        sess["at"] = ""
+        sess["done"] = 0
+        lg_go(j, steps, keys, sess, j["steps"][0]["id"] if j["steps"] else "", out, ev)
+        return [out, ev]
+    s = steps.get(sess["at"])
+    if not s:
+        sess["done"] = 1
+        return [out, ev]
+    txt = str(inc.get("text") or "").strip()
+    if s["type"] == "pick":
+        pick = None
+        bid = str(inc.get("id") or "")
+        if bid.startswith(s["id"] + "."):
+            k = bid.split(".")[-1]
+            if k.isdigit() and int(k) < len(s["opts"]): pick = s["opts"][int(k)]
+        if pick is None and txt:
+            for o in s["opts"]:
+                if o["t"].lower() == txt.lower(): pick = o
+            if pick is None and txt.isdigit() and 1 <= int(txt) <= len(s["opts"]): pick = s["opts"][int(txt) - 1]
+        if pick is None:
+            lg_emit(s, sess, keys, out, "Please tap one of the options below 👇")
+            return [out, ev]
+        if s.get("save"): sess["ans"][s["save"]] = pick["t"]
+        lg_go(j, steps, keys, sess, pick.get("go") or s.get("next") or "", out, ev)
+        return [out, ev]
+    if s["type"] == "ask":
+        if not lg_valid(s.get("kind") or "text", txt):
+            out.append({"text": s.get("retry") or LG_RETRY.get(s.get("kind") or "text") or "Please type your answer."})
+            return [out, ev]
+        if s.get("save"): sess["ans"][s["save"]] = txt[:300]
+        lg_go(j, steps, keys, sess, s.get("next") or "", out, ev)
+    return [out, ev]
+
+
+def lg_replay(j, incoming):
+    """Replays a whole chat from its start message. incoming: [{"text", "id"}] after the start. Returns [sess, outgoing for the last message, events of the last message]."""
+    sess = {"ans": {}, "path": [], "at": "", "done": 0, "lead": 0, "human": 0}
+    r = lg_step(j, sess, None)
+    for inc in incoming:
+        if sess.get("done"): return [sess, [], []]
+        r = lg_step(j, sess, inc)
+    return [sess, r[0], r[1]]
+# ==== end of chat core ====
+
+
+def lg_check(j):
+    """Validates a journey from the page; returns a clean copy."""
+    def need(c, m):
+        if not c: raise ValueError(m)
+    steps, ids = [], set()
+    raw = (j.get("steps") or [])[:40]
+    need(raw, "Add at least one step")
+    for s in raw:
+        sid = re.sub(r"[^a-z0-9]", "", str(s.get("id") or "").lower())[:8]
+        need(sid and sid not in ids, "Two steps share an id"); ids.add(sid)
+    for i, s in enumerate(raw):
+        t = s.get("type"); need(t in LG_STEP_TYPES, "Unknown step type")
+        n = "Step %d" % (i + 1)
+        x = {"id": re.sub(r"[^a-z0-9]", "", str(s["id"]).lower())[:8], "type": t, "text": str(s.get("text") or "").strip()[:1000],
+             "next": s.get("next") if s.get("next") in ids else ""}
+        need(x["text"] or t in ("lead",), n + ": write the message")
+        if t in ("ask", "pick"):
+            x["save"] = str(s.get("save") or "").strip()[:30]
+            need(x["save"], n + ": name the column this answer goes to (e.g. Parent name)")
+        if t == "ask":
+            x["kind"] = s.get("kind") if s.get("kind") in LG_KINDS else "text"
+            x["retry"] = str(s.get("retry") or "").strip()[:200]
+        if t == "pick":
+            x["opts"] = [{"t": str(o.get("t") or "").strip()[:20], "go": o.get("go") if o.get("go") in ids else ""} for o in (s.get("opts") or []) if str(o.get("t") or "").strip()][:10]
+            need(len(x["opts"]) >= 2, n + ": give at least 2 choices")
+            need(len({o["t"].lower() for o in x["opts"]}) == len(x["opts"]), n + ": two choices have the same text")
+        if t in ("human", "end"): x["next"] = ""
+        steps.append(x)
+    return steps
 
 
 def lg_view(st, terrs):
     out = []
+    today = fmt(now())[:10]
     for f in sorted(st["leadgen"].values(), key=lambda f: f["created"], reverse=True):
-        if f.get("deleted") or (terrs is not None and f["campus"] not in terrs): continue
+        if f.get("deleted") or (terrs is not None and f["campus"] not in terrs) or not f.get("steps"): continue
         leads = sorted([l for l in st["lg_leads"].values() if l["fid"] == f["id"]], key=lambda l: l["at"], reverse=True)
-        sent = [x for x in st["lg_sent"].values() if x["fid"] == f["id"]]
-        out.append({k: f.get(k) for k in ("id", "title", "campus", "code", "intro", "cta", "questions", "thanks", "status", "on", "by_name", "created", "modified", "error", "sources")}
-                   | {"sheet_set": bool(f.get("sheet_url")), "sheet_error": f.get("sheet_error", ""), "sent": len(sent), "n": len(leads),
-                      "today": sum(1 for l in leads if l["at"][:10] == fmt(now())[:10]), "leads": leads[:500]})
+        ss = [x for x in st["lg_sess"].values() if x["fid"] == f["id"]]
+        reach = {}
+        for x in ss:
+            for p in x.get("path") or []: reach[p] = reach.get(p, 0) + 1
+        out.append({k: f.get(k) for k in ("id", "title", "campus", "code", "steps", "status", "on", "by_name", "created", "modified", "error", "sources")}
+                   | {"sheet_set": bool(f.get("sheet_url")), "sheet_error": f.get("sheet_error", ""), "chats": len(ss), "n": len(leads), "human": sum(1 for x in ss if x.get("human")),
+                      "today": sum(1 for l in leads if l["at"][:10] == today), "reach": reach, "leads": leads[:500]})
     return out
 
 
@@ -796,71 +964,30 @@ def lg_command(st, c, me, u, t):
         f = c["flow"]; fid = f.get("id") or secrets.token_hex(4)
         old = st["leadgen"].get(fid)
         need(mine(f.get("campus")) and (not old or mine(old["campus"])), "Not your campus")
-        qs = []
-        for q in (f.get("questions") or [])[:12]:
-            if not str(q.get("label") or "").strip(): continue
-            need(q.get("type") in LG_TYPES, "Unknown question type")
-            opts = [str(o).strip()[:30] for o in (q.get("options") or []) if str(o).strip()][:10]
-            need(q["type"] in ("short", "long", "date") or len(opts) >= 2, "Give at least 2 choices for: " + q["label"])
-            qs.append({"label": str(q["label"]).strip()[:LG_MAX[q["type"]]], "type": q["type"], "required": 1 if q.get("required") else 0, "options": opts})
-        need(qs, "Add at least one question")
-        live = old and old.get("status") == "Published"
-        if live: need(json.dumps(qs) == json.dumps(old["questions"]), "This form is live on WhatsApp: its questions are fixed. Use Duplicate to change them.")
-        code = old["code"] if old else (re.sub(r"[^A-Z0-9]", "", str(f.get("code") or "").upper())[:8] or "F" + fid[:4].upper())
+        steps = lg_check(f)
+        code = old["code"] if old else (re.sub(r"[^A-Z0-9]", "", str(f.get("code") or "").upper())[:8] or "G" + fid[:4].upper())
         need(not any(x["code"] == code and x["id"] != fid and not x.get("deleted") for x in st["leadgen"].values()), "That code is taken: pick another")
-        st["leadgen"][fid] = dict(old or {}, id=fid, title=str(f.get("title") or "Lead form")[:60], campus=f["campus"], code=code,
-                                  intro=str(f.get("intro") or "")[:900] or "Thank you for your interest in GEMS. Tap below to share a few details and our admissions team will call you.",
-                                  cta=str(f.get("cta") or "Share details")[:20], questions=qs, thanks=str(f.get("thanks") or "Thank you! Our admissions team will call you shortly.")[:80],
+        st["leadgen"][fid] = dict(old or {}, id=fid, title=str(f.get("title") or "Chat journey")[:60], campus=f["campus"], code=code, steps=steps,
                                   sources=[lg_slug(x).upper()[:10] for x in (f.get("sources") or []) if str(x).strip()][:12],
-                                  status=(old or {}).get("status", "Draft"), on=(old or {}).get("on", 0), by=(old or {}).get("by", u), by_name=(old or {}).get("by_name", c.get("name") or me["role"]),
+                                  status="Ready", on=(old or {}).get("on", 0), by=(old or {}).get("by", u), by_name=(old or {}).get("by_name", c.get("name") or me["role"]),
                                   created=(old or {}).get("created", fmt(t)), modified=fmt(t))
         return True, fid
-    f = st["leadgen"].get(c.get("id")); need(f and not f.get("deleted"), "Form not found"); need(mine(f["campus"]), "Not your campus")
+    f = st["leadgen"].get(c.get("id")); need(f and not f.get("deleted"), "Journey not found"); need(mine(f["campus"]), "Not your campus")
     if a == "lg_delete":
         f["deleted"], f["on"] = 1, 0; return True, "Deleted"
     if a == "lg_sheet":
         url = str(c.get("url") or "").strip()
         if url: need(re.fullmatch(r"https://script\.google\.com/macros/s/[\w-]+/exec", url), "Paste the web app link that ends in /exec"); f["sheet_url"] = url; f["sheet_error"] = ""
-        err = lg_push(f, {"time": fmt(t), "flow": f["title"], "campus": f["campus"], "phone": "TEST", "source": "TEST", "answers": {q["label"]: "test" for q in f["questions"]}})
+        cols = [s["save"] for s in f["steps"] if s.get("save")]
+        err = lg_push(f, {"time": fmt(t), "flow": f["title"], "campus": f["campus"], "phone": "TEST", "source": "TEST", "answers": {k: "test" for k in cols}})
         need(not err, "Saved, but the test row failed: " + err)
         return True, "Test row sent"
     if a == "lg_toggle":
-        need(me["role"] == "admin", "Only admin logins can switch a form on")
-        need(f.get("status") == "Published" or not c.get("on"), "Publish the form to WhatsApp first")
+        need(me["role"] == "admin", "Only admin logins can switch a journey on")
         f["on"] = 1 if c.get("on") else 0
         if f["on"]: f["on_at"] = fmt(t - timedelta(minutes=15))
         return True, "Saved"
-    if a == "lg_publish":
-        need(f.get("status") != "Published", "Already published")
-        return lg_publish(st, f)
     return False, "Unknown action"
-
-
-def lg_publish(st, f):
-    """One CRM 'WhatsApp Flow' doc: the CRM's WhatsApp app builds the Flow JSON, creates it on Meta and publishes it."""
-    screens, fields = [{"screen_id": "QUESTIONS", "screen_title": f["title"][:30], "terminal": 1, "layout_type": "SingleColumnLayout", "success_message": f["thanks"]}], []
-    fields.append({"screen": "QUESTIONS", "field_name": "intro", "field_type": "TextSubheading", "label": "Tell us a little about your child", "enabled": 1})
-    names = set()
-    for q in f["questions"]:
-        n = lg_slug(q["label"])
-        while n in names: n += "_x"
-        names.add(n); q["name"] = n
-        fd = {"screen": "QUESTIONS", "field_name": n, "field_type": LG_TYPES[q["type"]], "label": q["label"], "required": q["required"], "enabled": 1}
-        if q["options"]: fd["options"] = json.dumps([{"id": lg_slug(o) or str(i), "title": o} for i, o in enumerate(q["options"])])
-        fields.append(fd)
-    fields.append({"screen": "QUESTIONS", "field_name": "submit", "field_type": "Footer", "label": "Submit", "enabled": 1})
-    name = "gems_lead_" + f["code"].lower() + "_" + secrets.token_hex(2)
-    try:
-        d = crm_insert({"doctype": "WhatsApp Flow", "flow_name": name, "whatsapp_account": ACC, "category": "LEAD_GENERATION", "flow_cta": f["cta"],
-                        "description": f["title"], "data_api_version": "7.0", "screens": screens, "fields": fields})
-        f["crm_flow"] = d["name"]
-        for m in ("create_on_whatsapp", "publish_flow"):
-            crm("POST", "/api/method/run_doc_method", {"dt": "WhatsApp Flow", "dn": d["name"], "method": m})
-        f["status"], f["error"] = "Published", ""
-        return True, "Published"
-    except Exception as e:
-        f["error"] = str(e)[:300]
-        return False, "WhatsApp did not take the form: " + f["error"]
 
 
 def lg_push(f, row):
@@ -873,58 +1000,80 @@ def lg_push(f, row):
         return str(e)[:160]
 
 
-def lg_run(st):
-    """Reply to parents who sent a form's code with the form; collect submitted forms; copy them to each form's Google Sheet."""
-    t, sent = now(), 0
-    pl = lead_by_phone(st)
-    codes = {f["code"]: f for f in st["leadgen"].values() if f.get("on") and f.get("status") == "Published" and f.get("crm_flow") and not f.get("deleted")}
-    if codes:
-        rx = re.compile(r"\b(" + "|".join(map(re.escape, codes)) + r")(?:-([A-Z0-9_]{1,10}))?\b", re.I)
-        for k, m in sorted(st["msgs"].items(), key=lambda kv: kv[1].get("creation") or ""):
-            if m["type"] != "Incoming" or (m.get("content_type") or "text") != "text" or sent >= 100: continue
-            hit = rx.search(str(m.get("message") or "").upper())
-            if not hit: continue
-            f = codes[hit.group(1).upper()]; ph = msg_phone(m)
-            if not ph or (m.get("creation") or "") < f.get("on_at", "9") or (m.get("creation") or "") < fmt(t - timedelta(hours=23)) or ph in st["optouts"]: continue
-            key = f["id"] + ":" + ph
-            if key in st["lg_sent"] and st["lg_sent"][key]["at"] >= fmt(t - timedelta(hours=24)): continue
-            tok = "lg-" + f["id"] + "-" + (hit.group(2) or "").upper() + "-" + secrets.token_hex(3)
-            ln = pl.get(ph)
-            try:
-                crm_insert({"doctype": "WhatsApp Message", "type": "Outgoing", "to": "91" + ph, "content_type": "flow", "flow": f["crm_flow"], "flow_cta": f["cta"],
-                            "flow_token": tok, "message": f["intro"], "whatsapp_account": ACC, "bulk_message_reference": "wal:" + f["id"],
-                            "reference_doctype": "CRM Lead" if ln else None, "reference_name": ln})
-                st["lg_sent"][key] = {"fid": f["id"], "at": fmt(t), "src": (hit.group(2) or "").upper(), "tok": tok}; sent += 1
-            except Exception as e:
-                say("lead form send failed"); f["error"] = str(e)[:200]
-    # submitted forms
-    bytok = {x["tok"]: x for x in st["lg_sent"].values() if x.get("tok")}
-    got = 0
+def lg_send(st, ph, o, f, ln):
+    doc = {"doctype": "WhatsApp Message", "type": "Outgoing", "to": "91" + ph, "message": o["text"], "whatsapp_account": ACC,
+           "bulk_message_reference": "wal:" + f["id"], "reference_doctype": "CRM Lead" if ln else None, "reference_name": ln}
+    if o.get("opts"): doc.update(content_type="interactive", buttons=json.dumps(o["opts"]))
+    else: doc["content_type"] = "text"
+    crm_insert(doc)
+
+
+def lg_chats(st, live_only=False):
+    """Every chat journey conversation, rebuilt by replaying the parent's messages from the code message (the same way the CRM script does).
+    Yields (key, phone, journey, start message, [incoming after start], sess)."""
+    js = {f["code"]: f for f in st["leadgen"].values() if f.get("steps") and not f.get("deleted") and (f.get("on") or not live_only) and f.get("on_at")}
+    if not js: return
+    byph = {}
     for k, m in st["msgs"].items():
-        if m["type"] != "Incoming" or m.get("content_type") != "flow" or k in st["lg_leads"]: continue
-        try: ans = json.loads(m.get("flow_response") or "{}")
-        except Exception: ans = {}
-        tok = str(ans.pop("flow_token", "") or ""); ph = msg_phone(m)
-        x = bytok.get(tok) or next((v for kk, v in st["lg_sent"].items() if kk.endswith(":" + ph)), None)
-        f = x and st["leadgen"].get(x["fid"])
-        if not f: continue
-        labels = {q.get("name") or lg_slug(q["label"]): q["label"] for q in f["questions"]}
-        opt = {(q.get("name") or lg_slug(q["label"])): {(lg_slug(o) or str(i)): o for i, o in enumerate(q["options"])} for q in f["questions"]}
-        val = lambda a, v: opt.get(a, {}).get(str(v), str(v))
-        nice = {labels.get(a, a): (", ".join(val(a, x) for x in v) if isinstance(v, list) else val(a, v)) for a, v in ans.items() if a not in ("intro", "submit")}
-        st["lg_leads"][k] = {"fid": f["id"], "at": (m.get("creation") or fmt(t))[:19], "phone": ph, "campus": f["campus"], "source": x.get("src", ""),
-                             "answers": nice, "lead": pl.get(ph) or "", "pushed": 0, "tries": 0}
-        got += 1
-    # copy to Google Sheets
-    pushed = 0
+        if m["type"] == "Incoming" and msg_phone(m): byph.setdefault(msg_phone(m), []).append(dict(m, name=k))
+    for ph, ms in byph.items():
+        ms.sort(key=lambda m: m.get("creation") or "")
+        starts = []
+        for i, m in enumerate(ms):
+            hit = lg_code(m.get("message"), list(js)) if (m.get("content_type") or "text") == "text" else None
+            if hit and js[hit[0]]["on_at"] <= (m.get("creation") or ""): starts.append((i, hit))
+        for n, (i, hit) in enumerate(starts):
+            f = js[hit[0]]; end = starts[n + 1][0] if n + 1 < len(starts) else len(ms)
+            st0 = parse(ms[i]["creation"])
+            later = [m for m in ms[i + 1:end] if parse(m["creation"]) <= st0 + timedelta(hours=23)]
+            incs = [{"text": m.get("message") or "", "id": (m.get("message") or "") if m.get("content_type") == "button" else "", "name": m["name"]} for m in later]
+            yield ("%s:%s:%s" % (f["id"], ph, ms[i]["creation"][:19]), ph, f, ms[i], incs, hit[1])
+
+
+def lg_run(st):
+    """Chat journeys: leads and stats from replaying each chat; replies are sent by the CRM script (instant) or, if set to, by this engine at its next run."""
+    t, sent, pushed = now(), 0, 0
+    pl = lead_by_phone(st)
+    by_engine = st["settings"].get("chat_runner", "engine") == "engine"
+    done = st.setdefault("lg_done", {})
+    for key, ph, f, m0, incs, src in lg_chats(st):
+        if parse(m0["creation"]) < t - timedelta(days=30): continue
+        sess = lg_replay(f, incs)[0]
+        st["lg_sess"][key] = {"fid": f["id"], "path": sess["path"], "human": sess.get("human", 0), "last": (incs[-1]["name"] if incs else m0["name"]), "at": m0["creation"][:19]}
+        if (sess.get("lead") or sess.get("human")) and key not in st["lg_leads"]:
+            st["lg_leads"][key] = {"fid": f["id"], "at": m0["creation"][:19], "phone": ph, "campus": f["campus"], "source": src, "answers": dict(sess["ans"]),
+                                   "lead": pl.get(ph) or "", "human": sess.get("human", 0), "pushed": 0, "tries": 0}
+        elif key in st["lg_leads"]:
+            st["lg_leads"][key]["human"] = sess.get("human", 0)
+            if not st["lg_leads"][key]["pushed"]: st["lg_leads"][key]["answers"] = dict(sess["ans"])
+        if by_engine and f.get("on") and ph not in st["optouts"] and parse(m0["creation"]) >= t - timedelta(hours=23):
+            # answer each message once, oldest first, by replaying up to it
+            for n in range(len(incs) + 1):
+                mk = incs[n - 1]["name"] if n else m0["name"]
+                if mk in done: continue
+                outs = lg_replay(f, incs[:n])[1] if n else lg_step(f, {"ans": {}, "path": [], "at": ""}, None)[0]
+                for o in outs:
+                    try: lg_send(st, ph, o, f, pl.get(ph)); sent += 1
+                    except Exception as e: say("chat send failed"); f["error"] = str(e)[:200]
+                done[mk] = fmt(t)
+    cut = fmt(t - timedelta(days=3))
+    st["lg_done"] = {k: v for k, v in done.items() if v >= cut}
     for k, l in st["lg_leads"].items():
         f = st["leadgen"].get(l["fid"])
         if l["pushed"] or not f or not f.get("sheet_url") or l["tries"] >= 6: continue
-        err = lg_push(f, {"time": l["at"], "flow": f["title"], "campus": l["campus"], "phone": "+91" + l["phone"], "source": l["source"], "answers": l["answers"]})
+        err = lg_push(f, {"time": l["at"], "flow": f["title"], "campus": l["campus"], "phone": "+91" + l["phone"], "source": l["source"] or "General",
+                          "answers": dict(l["answers"], **({"Wants a call now": "Yes"} if l.get("human") else {}))})
         l["tries"] += 1
         if err: f["sheet_error"] = err
         else: l["pushed"] = 1; pushed += 1; f["sheet_error"] = ""
-    if sent or got or pushed: say("lead gen: %d forms sent, %d answers, %d rows to sheets" % (sent, got, pushed))
+    if sent or pushed: say("lead gen: %d messages sent, %d rows to sheets" % (sent, pushed))
+
+
+def lg_public(st):
+    """chat.json for the CRM script: only switched-on journeys (texts and buttons, nothing about parents)."""
+    return {"v": 1, "at": fmt(now()), "journeys": [{"id": f["id"], "code": f["code"], "on_at": f["on_at"], "steps": f["steps"]}
+                                                   for f in st["leadgen"].values() if f.get("on") and f.get("steps") and not f.get("deleted")]}
+
 
 
 # ---------------- clicks from the page ----------------
@@ -937,7 +1086,7 @@ def command(st, c):
         else: return False, "This login can't make changes here"
     t, a = now(), c.get("action")
     edit = me["role"] in ("admin", "all")
-    if me["role"] == "agency" and a not in ("usage", "lg_save", "lg_publish", "lg_sheet", "lg_delete"): return False, "This login can use Lead gen only"
+    if me["role"] == "agency" and a not in ("usage", "lg_save", "lg_sheet", "lg_delete"): return False, "This login can use Lead gen only"
     if me["role"] == "counsellor" and a not in ("usage", "reply", "pause", "optout"): return False, "Counsellor logins can use the Inbox only"
     if a.startswith("lg_"): return lg_command(st, c, me, u, t)
     def need(cond, msg):
@@ -951,6 +1100,7 @@ def command(st, c):
         need(me["role"] == "admin", "Only admin logins can change settings")
         for k in ("master_switch", "send_start", "send_end", "daily_cap", "per_run"):
             if k in (c.get("set") or {}): st["settings"][k] = int(c["set"][k])
+        if (c.get("set") or {}).get("chat_runner") in ("engine", "crm"): st["settings"]["chat_runner"] = c["set"]["chat_runner"]
         return True, "Saved"
     if a == "journey_save":
         need(edit, "Ask an admin login to edit journeys")
@@ -1081,7 +1231,7 @@ def log_events(st, u, c, evs):
     return n
 
 
-SUMMARY = {"lg_save": "saved lead form", "lg_publish": "published lead form to WhatsApp", "lg_toggle": "switched lead form", "lg_sheet": "set lead form Google Sheet", "lg_delete": "deleted lead form",
+SUMMARY = {"lg_save": "saved chat journey", "lg_toggle": "switched chat journey", "lg_sheet": "set chat journey Google Sheet", "lg_delete": "deleted chat journey",
            "journey_save": "saved journey", "journey_toggle": "switched journey", "journey_delete": "deleted journey", "journey_enrol": "added parents to journey",
            "blast_create": "created WhatsApp blast", "blast_add": "added numbers to blast", "blast_status": "changed blast status", "reply": "replied in inbox",
            "pause": "paused/resumed journeys for a parent", "optout": "marked a parent opted out", "test": "sent a test message", "template_create": "submitted a template",

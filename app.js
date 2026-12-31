@@ -199,7 +199,7 @@ function banner() {
   const b = $("#banner");
   const off = !V.settings.master_switch && !["counsellor", "agency"].includes(ME.role), wr = !ACCESS;
   b.hidden = !off && !wr;
-  b.textContent = (off ? "Master switch is OFF: journeys and WhatsApp blasts send nothing. " : "") + (wr ? (ME.role === "counsellor" ? "View only for now: replies from this page are not switched on yet." : ME.role === "agency" ? "View only for now: saving forms is not switched on yet. Ask the GEMS admin." : "View only for now: changes are not set up yet.") : "") + "  Data as of " + dt(AT) + ".";
+  b.textContent = (off ? "Master switch is OFF: journeys and WhatsApp blasts send nothing. " : "") + (wr ? (ME.role === "counsellor" ? "View only for now: replies from this page are not switched on yet." : ME.role === "agency" ? "View only for now: saving changes is not switched on yet. Ask the GEMS admin." : "View only for now: changes are not set up yet.") : "") + "  Data as of " + dt(AT) + ".";
 }
 
 // ---------------- navigation ----------------
@@ -517,6 +517,8 @@ loaders.settings = safe(async () => {
   const s = await api("settings"); const adm = ME.role === "admin";
   $("#sett").innerHTML = `<div class="form"><div style="display:flex;align-items:center;gap:12px"><button class="sw ${s.master_switch ? "on" : ""}" id="msw" ${adm ? "" : "disabled"} aria-label="Master switch"></button><div><b>Master switch</b><div class="small muted">Off = journeys and WhatsApp blasts send nothing. Inbox replies and tests still work.</div></div></div>
   <div class="row"><div><label>Send from (hour, IST)</label><input type="number" id="ss" value="${s.send_start}" ${adm ? "" : "disabled"}></div><div><label>Send until (hour, IST)</label><input type="number" id="se" value="${s.send_end}" ${adm ? "" : "disabled"}></div><div><label>Journey messages per parent per day (0 = no limit)</label><input type="number" id="sc" value="${s.daily_cap}" ${adm ? "" : "disabled"}></div><div><label>Sends per 10-minute run (batch size)</label><input type="number" id="sb" value="${s.per_run}" ${adm ? "" : "disabled"}></div></div>
+  <label style="margin-top:12px">Chat journey replies come from</label><select id="srun" ${adm ? "" : "disabled"}><option value="engine" ${s.chat_runner !== "crm" ? "selected" : ""}>This tool's engine (replies at its next run, up to 10 minutes)</option><option value="crm" ${s.chat_runner === "crm" ? "selected" : ""}>CRM chat script (instant, within seconds)</option></select>
+  <p class="small muted" style="margin:4px 0 0">Pick the CRM script only once it is installed in the CRM; otherwise parents get no replies.</p>
   ${adm ? '<button class="btn dark" id="ssave" style="margin-top:12px">Save</button>' : '<p class="small muted">Only admin logins can change these.</p>'}
   <p class="small muted" style="margin-top:14px">Engine: runs every 10 minutes, 9 am-7 pm. Last run ${s.last_engine ? dt(s.last_engine) : "never"}. ${esc(s.engine_log || "")}<br>Opted-out parents: ${n0(s.optouts)}</p>
   ${s.access && s.access.length ? `<h3 style="margin-top:16px">Logins with access</h3><table><tr><th>Login</th><th>Role</th><th>Last used</th></tr>${s.access.map((a) => `<tr><td>${esc(a.label)}</td><td>${esc(a.role)}</td><td class="small">${a.last_seen ? dt(a.last_seen) : "never"}</td></tr>`).join("")}</table>` : ""}</div>`;
@@ -524,22 +526,76 @@ loaders.settings = safe(async () => {
   $("#sett").insertAdjacentHTML("beforeend", `<div class="form" style="margin-top:14px"><h3>Allow changes from this page</h3><p class="small muted">${s.pat_set ? "Set up. Paste a new token only to replace it." : "Not set up: the page is view only."} Needs a fine-grained GitHub token with Actions: Read and write on gemseducationindia/whatsapp-journeys only. It is shared, encrypted, with the logins above.</p><div style="display:flex;gap:8px"><input id="patin" type="password" placeholder="github_pat_…" style="flex:1"><button class="btn dark" id="patgo">Save token</button></div></div>`);
   $("#patgo").onclick = safe(async () => { const v = $("#patin").value.trim(); if (!v) return; await send("set_pat", { pat: v }, v); $("#patin").value = ""; toast("Saved. Changes now work for every login."); loaders.settings(); });
   $("#msw").onclick = safe(async () => { const on = !s.master_switch; if (!(await confirmBox(on ? "Turn the master switch ON? Switched-on journeys and scheduled broadcasts will start sending at the next run." : "Turn the master switch OFF? All automatic sending stops at once."))) return; await api("settings", { set: { master_switch: on ? 1 : 0 } }); ME.switch = CFG.switch = on ? 1 : 0; banner(); loaders.settings(); });
-  $("#ssave").onclick = safe(async () => { await api("settings", { set: { send_start: +$("#ss").value, send_end: +$("#se").value, daily_cap: +$("#sc").value, per_run: +$("#sb").value } }); toast("Saved"); });
+  $("#ssave").onclick = safe(async () => { await api("settings", { set: { send_start: +$("#ss").value, send_end: +$("#se").value, daily_cap: +$("#sc").value, per_run: +$("#sb").value, chat_runner: $("#srun").value } }); toast("Saved"); });
 });
 
 
-// ---------------- lead gen: forms inside WhatsApp (admins + marketing agency logins, own campuses) ----------------
+// ---------------- lead gen: chat journeys (to-and-fro WhatsApp chats that end in a lead drop). Admins + marketing agency logins, own campuses ----------------
 const WA_NUMBER = "917738797874";
-const LGT = { short: ["Short answer", 20], long: ["Long answer", 20], one: ["Pick one", 30], many: ["Pick several", 30], list: ["Dropdown", 20], date: ["Date", 40] };
-const LG_PRESET = [{ label: "Parent's name", type: "short", required: 1, options: [] }, { label: "Child's name", type: "short", required: 1, options: [] },
-  { label: "Grade for 2027-28", type: "list", required: 1, options: ["Pre-Nursery", "Nursery", "KG 1", "KG 2", "Grade 1", "Grade 2", "Grade 3", "Grade 4", "Grade 5", "Grade 6+"] },
-  { label: "Best time to call", type: "one", required: 0, options: ["Morning", "Afternoon", "Evening"] }];
+const LGS = { say: ["Message", "#0EA5E9", "Sends a message, then moves on"], ask: ["Question", "#8B5CF6", "Asks something the parent types (name, number…)"], pick: ["Buttons", "#25D366", "Up to 3 buttons, or a list of up to 10. Each choice can go to its own step"],
+  lead: ["Lead drop", "#F59E0B", "Saves the lead with all answers so far and copies it to the Google Sheet"], human: ["Hand to counsellor", "#EF4444", "Ends the chat; the lead is marked 'wants a call now'"], end: ["End chat", "#64748B", "Last message"] };
+const LGK = { text: "Any text", name: "A name", number: "A number", email: "An email", date: "A date" };
+const LG_RETRY = { name: "Please type your name.", number: "Please reply with a number.", email: "Please type a valid email address.", text: "Please type your answer.", date: "Please type a date, e.g. 15 Jan." };
 const LG_SOURCES = ["ADS", "WEB", "QR", "CINEMA", "EVENT"];
-let LGF = [], LGE = null;
+const LG_SRCN = { ADS: "Meta / Google ads", WEB: "Website", QR: "Posters & QR", CINEMA: "Cinema", EVENT: "Events" };
+const lgPreset = (campus) => [
+  { id: "s1", type: "say", text: `Hi! 👋 Welcome to ${campus || "GEMS"}. I can help you with admissions in a few quick steps.`, next: "s2" },
+  { id: "s2", type: "pick", text: "What would you like help with?", save: "Interest", opts: [{ t: "Admissions 2027-28", go: "s3" }, { t: "Fee details", go: "s6" }, { t: "Book a campus visit", go: "s3" }], next: "" },
+  { id: "s3", type: "ask", text: "Great! May I have your name?", save: "Parent name", kind: "name", retry: "", next: "s4" },
+  { id: "s4", type: "pick", text: "Thanks {Parent name}! Which grade is your child joining in 2027-28?", save: "Grade", opts: ["Pre-Nursery", "Nursery", "KG 1", "KG 2", "Grade 1-5", "Grade 6-8", "Grade 9-12"].map((t) => ({ t, go: "" })), next: "s5" },
+  { id: "s5", type: "pick", text: "When is a good time for our counsellor to call you?", save: "Call time", opts: [{ t: "Morning", go: "" }, { t: "Afternoon", go: "" }, { t: "Evening", go: "" }], next: "s7" },
+  { id: "s6", type: "say", text: "Fees depend on the grade. Our counsellor will share the exact fee plan on the call.", next: "s3" },
+  { id: "s7", type: "lead", text: "Thank you {Parent name}! 🎉 Our admissions counsellor will call you in the {Call time}.", next: "s8" },
+  { id: "s8", type: "pick", text: "Anything else I can help with?", save: "Next step", opts: [{ t: "Talk to someone now", go: "s9" }, { t: "No, thanks", go: "s10" }], next: "" },
+  { id: "s9", type: "human", text: "Connecting you to our admissions team. They will reply here shortly.", next: "" },
+  { id: "s10", type: "end", text: "Thank you for choosing GEMS! 😊", next: "" }];
+
+// chat rules: the same as wa.py's chat core (engine) and the CRM script
+function lgStep(j, sess, inc) {
+  const steps = {}, keys = []; j.steps.forEach((s) => { steps[s.id] = s; if (s.save) keys.push(s.save); });
+  const out = [], ev = [];
+  const fill = (t) => keys.reduce((a, k) => a.split("{" + k + "}").join(String(sess.ans[k] || "")), String(t || "")).replace(/  /g, " ").replace(/ !/g, "!").replace(/ ,/g, ",");
+  const emit = (s, extra) => { let b = fill(s.text); if (extra) b = extra + "\n\n" + b; b = b.trim();
+    if (s.type === "pick") out.push({ text: b || "Please choose:", opts: s.opts.map((o, i) => ({ id: s.id + "." + i, title: o.t })) }); else if (b) out.push({ text: b }); };
+  const go = (sid) => { let n = 0;
+    while (sid && steps[sid] && n++ < 25) { const s = steps[sid]; sess.at = sid; if (!sess.path.includes(sid)) sess.path.push(sid); emit(s, "");
+      if (s.type === "ask" || s.type === "pick") return;
+      if (s.type === "lead") { sess.lead = 1; ev.push("lead"); }
+      if (s.type === "human") { sess.human = 1; ev.push("human"); break; }
+      if (s.type === "end") break;
+      sid = s.next || ""; }
+    sess.at = ""; sess.done = 1; };
+  if (!inc || !sess.at) { sess.at = ""; sess.done = 0; go(j.steps[0] ? j.steps[0].id : ""); return [out, ev]; }
+  const s = steps[sess.at]; if (!s) { sess.done = 1; return [out, ev]; }
+  const txt = String(inc.text || "").trim();
+  if (s.type === "pick") {
+    let pick = null; const bid = String(inc.id || "");
+    if (bid.startsWith(s.id + ".")) { const k = bid.split(".").pop(); if (/^\d+$/.test(k) && +k < s.opts.length) pick = s.opts[+k]; }
+    if (!pick && txt) { s.opts.forEach((o) => { if (o.t.toLowerCase() === txt.toLowerCase()) pick = o; }); if (!pick && /^\d+$/.test(txt) && +txt >= 1 && +txt <= s.opts.length) pick = s.opts[+txt - 1]; }
+    if (!pick) { emit(s, "Please tap one of the options below 👇"); return [out, ev]; }
+    if (s.save) sess.ans[s.save] = pick.t; go(pick.go || s.next || ""); return [out, ev];
+  }
+  if (s.type === "ask") {
+    if (!lgValid(s.kind || "text", txt)) { out.push({ text: s.retry || LG_RETRY[s.kind || "text"] || "Please type your answer." }); return [out, ev]; }
+    if (s.save) sess.ans[s.save] = txt.slice(0, 300); go(s.next || "");
+  }
+  return [out, ev];
+}
+function lgValid(kind, v) {
+  v = String(v || "").trim(); if (!v || v.length > 500) return false;
+  const L = [...v].filter((c) => /\p{L}/u.test(c)).length, D = [...v].filter((c) => /\d/.test(c)).length;
+  if (kind === "name") return L >= 2 && D < 4;
+  if (kind === "number") { const w = v.replace(/[ ,]/g, ""); return /^\d{1,6}$/.test(w); }
+  if (kind === "email") { const p = v.split("@"); return p.length === 2 && !v.includes(" ") && p[0] && p[1].includes(".") && p[1].split(".").pop().length >= 2; }
+  return true;
+}
+
+let LGF = [], LGE = null, SIM = null;
 const lgData = () => ((ADM && ADM.leadgen) || (V && V.leadgen) || []);
 const lgCampuses = () => (ME.role === "agency" && Array.isArray(ME.scope) ? ME.scope : (CFG.territories || []));
-const lgLink = (f, src) => `https://wa.me/${WA_NUMBER}?text=${encodeURIComponent(`Hi GEMS! I'd like admission details for ${short(f.campus)}. (Code ${f.code}${src ? "-" + src : ""})`)}`;
-const lgState = (f) => f.status !== "Published" ? ["Draft", "warn"] : f.on ? ["Live", "ok"] : ["On WhatsApp, replies off", "c"];
+const lgFirst = (f) => `Hi GEMS! I'd like admission details for ${short(f.campus)}.`;
+const lgLink = (f, src) => `https://wa.me/${WA_NUMBER}?text=${encodeURIComponent(`${lgFirst(f)} (Code ${f.code}${src ? "-" + src : ""})`)}`;
+const lgState = (f) => f.on ? ["Live", "ok"] : ["Off", "warn"];
 function qrCanvas(text, px = 8) {
   const q = qrcode(0, "M"); q.addData(text); q.make();
   const n = q.getModuleCount(), m = 4, c = document.createElement("canvas"); c.width = c.height = (n + m * 2) * px;
@@ -547,92 +603,123 @@ function qrCanvas(text, px = 8) {
   for (let r = 0; r < n; r++) for (let k = 0; k < n; k++) if (q.isDark(r, k)) g.fillRect((k + m) * px, (r + m) * px, px, px);
   return c;
 }
+const fmt7 = () => new Date(Date.now() - 6 * 864e5).toISOString().slice(0, 10);
 loaders.leadgen = safe(async () => {
   $("#lglist").hidden = false; $("#lgedit").hidden = true; $("#lgview").hidden = true;
   LGF = lgData();
   const all = LGF.flatMap((f) => f.leads), d7 = fmt7();
-  $("#lgkpi").innerHTML = [[LGF.filter((f) => f.on).length + " / " + LGF.length, "Forms live", "g"], [LGF.reduce((a, f) => a + f.today, 0), "Leads today", "w"], [all.filter((l) => l.at >= d7).length, "Leads in 7 days", "c"], [LGF.filter((f) => f.sheet_set).length, "Google Sheets connected", ""]]
+  $("#lgkpi").innerHTML = [[LGF.filter((f) => f.on).length + " / " + LGF.length, "Chat journeys live", "g"], [LGF.reduce((a, f) => a + (f.chats || 0), 0), "Chats started", "c"], [all.filter((l) => l.at >= d7).length, "Leads in 7 days", "w"], [all.filter((l) => l.human).length, "Asked to talk now", ""]]
     .map(([b, l, c]) => `<div class="kpi ${c}"><b>${esc(b)}</b><span>${esc(l)}</span></div>`).join("");
   $("#lgcards").innerHTML = LGF.map((f, i) => { const [st, sc] = lgState(f);
     return `<div class="lgcard" data-i="${i}"><div class="lgtop"><b>${esc(f.title)}</b><span class="pill ${sc}">${st}</span></div>
-      <div class="tags"><span class="pill">${esc(short(f.campus))}</span><span class="pill c">Code ${esc(f.code)}</span>${f.sheet_set ? '<span class="pill ok">Sheet connected</span>' : '<span class="pill">No sheet yet</span>'}</div>
-      <div class="tstats"><div><b>${n0(f.sent)}</b><span>Forms sent</span></div><div><b>${n0(f.n)}</b><span>Leads</span></div><div><b>${n0(f.today)}</b><span>Today</span></div></div>
+      <div class="tags"><span class="pill">${esc(short(f.campus))}</span><span class="pill c">Code ${esc(f.code)}</span><span class="pill">${f.steps.length} steps</span>${f.sheet_set ? '<span class="pill ok">Sheet connected</span>' : ""}</div>
+      <div class="lgmini">${f.steps.slice(0, 14).map((s) => `<i style="background:${LGS[s.type][1]}" title="${esc(LGS[s.type][0])}"></i>`).join("")}</div>
+      <div class="tstats"><div><b>${n0(f.chats)}</b><span>Chats</span></div><div><b>${n0(f.n)}</b><span>Leads</span></div><div><b>${f.chats ? Math.round(100 * f.n / f.chats) + "%" : "–"}</b><span>Chat → lead</span></div></div>
       <div class="tfoot"><span>${esc(f.by_name || "")} · ${ago(f.modified)}</span><span class="link">Open →</span></div></div>`; }).join("") ||
-    `<div class="card pad empty" style="grid-column:1/-1"><img src="logo.png" alt=""><b>No lead forms yet</b><span>Start with + New lead form. A ready-made admissions form is filled in for you.</span></div>`;
+    `<div class="card pad empty" style="grid-column:1/-1"><img src="logo.png" alt=""><b>No chat journeys yet</b><span>Start with + New chat journey. A ready-made admissions chat is filled in for you to change.</span></div>`;
 });
-const fmt7 = () => { const d = new Date(Date.now() - 6 * 864e5); return d.toISOString().slice(0, 10); };
 $("#lgcards").addEventListener("click", (e) => { const c = e.target.closest("[data-i]"); if (c) lgOpen(LGF[c.dataset.i]); });
-$("#lgnew").addEventListener("click", () => lgEdit({ title: "Admissions enquiry", campus: lgCampuses()[0] || "", intro: "", cta: "Share details", questions: JSON.parse(JSON.stringify(LG_PRESET)), thanks: "Thank you! Our admissions team will call you shortly.", sources: LG_SOURCES.slice() }));
+$("#lgnew").addEventListener("click", () => { const c = lgCampuses()[0] || ""; lgEdit({ title: "Admissions chat", campus: c, steps: lgPreset(short(c)), sources: LG_SOURCES.slice() }); });
 
+const lgNewId = () => { let i = LGE.steps.length + 1; while (LGE.steps.some((s) => s.id === "s" + i)) i++; return "s" + i; };
+const lgLabel = (s, i) => `${i + 1} · ${LGS[s.type][0]}: ${(s.text || "").replace(/\s+/g, " ").slice(0, 34)}`;
+function lgGoSel(val, k, self) {
+  return `<select data-k="${k}"><option value="">End the chat</option>${LGE.steps.map((s, i) => s.id === self ? "" : `<option value="${s.id}" ${s.id === val ? "selected" : ""}>Go to ${esc(lgLabel(s, i))}</option>`).join("")}</select>`;
+}
 function lgEdit(f) {
-  LGE = JSON.parse(JSON.stringify(f)); LGE.questions = LGE.questions || [];
-  const live = f.status === "Published";
+  LGE = JSON.parse(JSON.stringify(f)); LGE.steps = LGE.steps || [];
   $("#lglist").hidden = true; $("#lgview").hidden = true; const box = $("#lgedit"); box.hidden = false;
-  box.innerHTML = `<div class="head"><div><button class="link" id="lgback">← All lead forms</button><h2>${f.id ? "Edit lead form" : "New lead form"}</h2>${live ? '<p class="sub">Live on WhatsApp: the questions are fixed. Use Duplicate to change them.</p>' : ""}</div>
+  box.innerHTML = `<div class="head"><div><button class="link" id="lgback">← All chat journeys</button><h2>${f.id ? "Edit chat journey" : "New chat journey"}</h2><p class="sub">Build the chat step by step. Try it on the phone at the right as a parent would.</p></div>
     <div class="sp">${f.id ? '<button class="btn" id="lgdup">Duplicate</button>' : ""}<button class="btn dark" id="lgsave">Save</button></div></div>
-    <div class="lgbld"><div class="card pad form">
-      <div class="row"><div><label>Form name (for you)</label><input id="lgt" value="${esc(LGE.title)}" maxlength="60"></div>
+    <div class="lgbld"><div>
+      <div class="card pad form"><div class="row"><div><label>Journey name (for you)</label><input id="lgt" value="${esc(LGE.title)}" maxlength="60"></div>
         <div><label>Campus</label><select id="lgc">${lgCampuses().map((t) => `<option value="${esc(t)}" ${t === LGE.campus ? "selected" : ""}>${esc(short(t))}</option>`).join("")}</select></div>
-        <div><label>Code (in the parent's first message)</label><input id="lgcode" value="${esc(LGE.code || "")}" placeholder="e.g. KAL1" maxlength="8" ${f.id ? "disabled" : ""}></div></div>
-      <label>Message the parent gets with the button</label><textarea id="lgi" maxlength="900" placeholder="Thank you for your interest in GEMS Millennium School, Kalyan! Tap below to share a few details and our admissions team will call you.">${esc(LGE.intro || "")}</textarea>
-      <div class="row"><div><label>Button text</label><input id="lgcta" value="${esc(LGE.cta)}" maxlength="20"></div><div><label>Thank-you line after submit</label><input id="lgth" value="${esc(LGE.thanks)}" maxlength="80"></div></div>
-      <h3 style="margin-top:22px">Questions <span class="small muted">(the parent's WhatsApp number comes automatically)</span></h3>
-      <div id="lgqs"></div>${live ? "" : '<button class="btn sm" id="lgadd" type="button">+ Add question</button>'}
-      <h3 style="margin-top:22px">Where you'll share it</h3><p class="small muted" style="margin:0 0 6px">One link and QR code per place, so each lead shows where it came from.</p>
-      <div class="chips" id="lgsrc">${[...new Set([...LG_SOURCES, ...(LGE.sources || [])])].map((s) => `<label><input type="checkbox" value="${s}" ${(LGE.sources || []).includes(s) ? "checked" : ""}>${esc({ ADS: "Meta / Google ads", WEB: "Website", QR: "Posters & QR", CINEMA: "Cinema", EVENT: "Events" }[s] || s)}</label>`).join("")}</div>
+        <div><label>Code (starts the chat)</label><input id="lgcode" value="${esc(LGE.code || "")}" placeholder="e.g. KAL1" maxlength="8" ${f.id ? "disabled" : ""}></div></div>
+        <label style="margin-top:12px">Where you'll share it <span class="muted">(one link and QR code each, so every lead shows where it came from)</span></label>
+        <div class="chips" id="lgsrc">${[...new Set([...LG_SOURCES, ...(LGE.sources || [])])].map((s) => `<label><input type="checkbox" value="${s}" ${(LGE.sources || []).includes(s) ? "checked" : ""}>${esc(LG_SRCN[s] || s)}</label>`).join("")}</div></div>
+      <div class="lgflow" id="lgsteps"></div>
+      <div class="lgadd">${Object.entries(LGS).map(([k, [l, c, h]]) => `<button class="btn sm" type="button" data-addt="${k}" title="${esc(h)}"><span class="dot" style="background:${c}"></span>+ ${esc(l)}</button>`).join("")}</div>
     </div>
-    <div class="lgprev"><div class="small muted" style="margin-bottom:8px">What the parent sees</div><div id="lgp"></div></div></div>`;
-  const drawQs = () => {
-    $("#lgqs").innerHTML = LGE.questions.map((q, i) => `<div class="lgq" data-q="${i}"><div class="row"><div><label>Question ${i + 1}</label><input data-k="label" value="${esc(q.label)}" maxlength="${LGT[q.type][1]}" ${live ? "disabled" : ""}></div>
-      <div><label>Type</label><select data-k="type" ${live ? "disabled" : ""}>${Object.entries(LGT).map(([k, [l]]) => `<option value="${k}" ${q.type === k ? "selected" : ""}>${l}</option>`).join("")}</select></div></div>
-      ${["one", "many", "list"].includes(q.type) ? `<label>Choices (one per line, up to 10)</label><textarea data-k="options" rows="3" ${live ? "disabled" : ""}>${esc(q.options.join("\n"))}</textarea>` : ""}
-      <div class="qfoot"><label class="inl"><input type="checkbox" data-k="required" ${q.required ? "checked" : ""} ${live ? "disabled" : ""}> Required</label>${live ? "" : `<span><button class="btn sm" type="button" data-mv="-1">↑</button> <button class="btn sm" type="button" data-mv="1">↓</button> <button class="btn sm red" type="button" data-del>Remove</button></span>`}</div></div>`).join("");
-    lgPrev();
+    <div class="lgprev"><div class="ph2" style="padding:0 0 8px"><span class="small muted">Test chat: tap the buttons or type</span><button class="btn sm" id="simgo">↻ Restart</button></div><div id="lgp"></div></div></div>`;
+  const read = () => { LGE.title = $("#lgt").value; LGE.campus = $("#lgc").value; LGE.code = $("#lgcode").value.toUpperCase(); LGE.sources = $$("#lgsrc input:checked").map((x) => x.value); };
+  const draw = () => {
+    $("#lgsteps").innerHTML = LGE.steps.map((s, i) => { const [l, c, h] = LGS[s.type];
+      const ins = LGE.steps.filter((x) => x.save).map((x) => `<button type="button" class="ins" data-ins="{${esc(x.save)}}">{${esc(x.save)}}</button>`).join("");
+      return `<div class="lgstep form" data-s="${i}" style="--c:${c}"><div class="lghd"><span class="num">${i + 1}</span><b>${esc(l)}</b><span class="small muted">${esc(h)}</span>
+        <span class="sp"><button class="btn sm" type="button" data-mv="-1" title="Move up">↑</button><button class="btn sm" type="button" data-mv="1" title="Move down">↓</button><button class="btn sm red" type="button" data-del title="Remove">✕</button></span></div>
+        <textarea data-k="text" rows="2" maxlength="1000" placeholder="${s.type === "lead" ? "Optional: message after the lead is saved" : "What the parent reads"}">${esc(s.text || "")}</textarea>
+        ${ins ? `<div class="small muted insrow">Insert an answer: ${ins}</div>` : ""}
+        ${s.type === "ask" ? `<div class="row"><div><label>Save answer as (sheet column)</label><input data-k="save" value="${esc(s.save || "")}" maxlength="30" placeholder="e.g. Parent name"></div><div><label>Expect</label><select data-k="kind">${Object.entries(LGK).map(([k, v]) => `<option value="${k}" ${s.kind === k ? "selected" : ""}>${v}</option>`).join("")}</select></div></div>
+          <label>If the reply doesn't fit</label><input data-k="retry" value="${esc(s.retry || "")}" maxlength="200" placeholder="${esc(LG_RETRY[s.kind || "text"])}">` : ""}
+        ${s.type === "pick" ? `<label>Save choice as (sheet column)</label><input data-k="save" value="${esc(s.save || "")}" maxlength="30" placeholder="e.g. Grade">
+          <label>Choices <span class="muted">(${s.opts.length <= 3 ? "shown as buttons" : "shown as a list"}; 20 letters each)</span></label>
+          ${s.opts.map((o, k) => `<div class="optrow" data-o="${k}"><input data-ok="t" value="${esc(o.t)}" maxlength="20" placeholder="Choice ${k + 1}">${lgGoSel(o.go, "go", s.id).replace('data-k="go"', 'data-ok="go"').replace("End the chat", "Then: the step below")}<button class="btn sm" type="button" data-odel>✕</button></div>`).join("")}
+          ${s.opts.length < 10 ? '<button class="btn sm" type="button" data-oadd>+ Choice</button>' : ""}` : ""}
+        ${["say", "ask", "lead", "pick"].includes(s.type) ? `<div class="lgnext"><span class="small muted">${s.type === "pick" ? "Choices with no step of their own" : "Then"}</span>${lgGoSel(s.next, "next", s.id)}</div>` : ""}</div>`; }).join("") || '<div class="card pad muted">No steps yet: add one below.</div>';
+    sim(true);
   };
-  const read = () => { LGE.title = $("#lgt").value; LGE.campus = $("#lgc").value; LGE.code = $("#lgcode").value; LGE.intro = $("#lgi").value; LGE.cta = $("#lgcta").value; LGE.thanks = $("#lgth").value; LGE.sources = $$("#lgsrc input:checked").map((x) => x.value); };
-  $("#lgqs").addEventListener("input", (e) => { const r = e.target.closest("[data-q]"), k = e.target.dataset.k; if (!r || !k) return; const q = LGE.questions[r.dataset.q];
-    if (k === "options") q.options = e.target.value.split("\n").map((x) => x.trim()).filter(Boolean).slice(0, 10); else if (k === "required") q.required = e.target.checked ? 1 : 0; else q[k] = e.target.value;
-    if (k === "type") { q.label = q.label.slice(0, LGT[q.type][1]); drawQs(); } else lgPrev(); });
-  $("#lgqs").addEventListener("click", (e) => { const r = e.target.closest("[data-q]"); if (!r) return; const i = +r.dataset.q;
-    if (e.target.closest("[data-del]")) { LGE.questions.splice(i, 1); drawQs(); }
-    const mv = e.target.closest("[data-mv]"); if (mv) { const j = i + +mv.dataset.mv; if (j >= 0 && j < LGE.questions.length) { [LGE.questions[i], LGE.questions[j]] = [LGE.questions[j], LGE.questions[i]]; drawQs(); } } });
-  ["#lgt", "#lgc", "#lgi", "#lgcta", "#lgth"].forEach((s) => $(s).addEventListener("input", () => { read(); lgPrev(); }));
-  if ($("#lgadd")) $("#lgadd").onclick = () => { if (LGE.questions.length >= 8) return toast("Keep it short: 8 questions at most"); LGE.questions.push({ label: "", type: "short", required: 0, options: [] }); drawQs(); };
+  const sim = (reset) => {
+    if (reset || !SIM) { SIM = { sess: { ans: {}, path: [], at: "" }, log: [{ me: 1, text: `${lgFirst(LGE)} (Code ${LGE.code || "…"})` }] }; lgStep(LGE, SIM.sess, null)[0].forEach((o) => SIM.log.push(o)); }
+    const last = SIM.log.length - 1;
+    $("#lgp").innerHTML = `<div class="ph"><div class="phbar"><img src="logo.png" alt=""><div><b>GEMS Education</b><span>WhatsApp Business</span></div></div>
+      <div class="phchat" id="simlog">${SIM.log.map((m, i) => `<div class="bubble ${m.me ? "me" : ""}">${esc(m.text)}${m.opts ? (m.opts.length <= 3 ? `<div class="btns">${m.opts.map((o) => `<button ${i === last ? "" : "disabled"} data-sb="${esc(o.id)}">${esc(o.title)}</button>`).join("")}</div>` : `<div class="btns"><button ${i === last ? "" : "disabled"} data-list="${i}">☰ Select Option</button></div>${SIM.open === i ? `<div class="wlist">${m.opts.map((o) => `<button data-sb="${esc(o.id)}">${esc(o.title)}</button>`).join("")}</div>` : ""}`) : ""}</div>`).join("")}
+      ${SIM.sess.done ? `<div class="sysmsg">${SIM.sess.human ? "Chat handed to the counsellor" : "Chat ended"}${SIM.sess.lead || SIM.sess.human ? " · lead saved" : ""}</div>` : ""}
+      ${Object.keys(SIM.sess.ans).length ? `<div class="sysmsg left">Sheet row so far: ${Object.entries(SIM.sess.ans).map(([k, v]) => `<b>${esc(k)}</b> ${esc(v)}`).join(" · ")}</div>` : ""}</div>
+      <form class="phin" id="simf"><input id="simt" placeholder="Type a reply…" autocomplete="off"><button>➤</button></form></div>`;
+    const lg = $("#simlog"); lg.scrollTop = lg.scrollHeight;
+  };
+  const reply = (text, id) => { if (SIM.sess.done) return; SIM.open = null; SIM.log.push({ me: 1, text }); lgStep(LGE, SIM.sess, { text, id })[0].forEach((o) => SIM.log.push(o)); sim(false); };
+  $("#lgp").addEventListener("click", (e) => { const b = e.target.closest("[data-sb]"); if (b) return reply(b.textContent, b.dataset.sb);
+    const l = e.target.closest("[data-list]"); if (l) { SIM.open = SIM.open === +l.dataset.list ? null : +l.dataset.list; sim(false); } });
+  $("#lgp").addEventListener("submit", (e) => { e.preventDefault(); const v = $("#simt").value.trim(); if (v) reply(v, ""); });
+  $("#simgo").onclick = () => sim(true);
+  $("#lgsteps").addEventListener("input", (e) => { const r = e.target.closest("[data-s]"); if (!r) return; const s = LGE.steps[r.dataset.s];
+    const o = e.target.closest("[data-o]");
+    if (o && e.target.dataset.ok) { s.opts[o.dataset.o][e.target.dataset.ok] = e.target.value; if (e.target.dataset.ok === "go") return sim(true); return sim(true); }
+    const k = e.target.dataset.k; if (!k) return; s[k] = e.target.value;
+    if (k === "kind" || k === "next") draw(); else if (k === "save") { sim(true); } else sim(true); });
+  $("#lgsteps").addEventListener("change", (e) => { if (e.target.dataset.k === "save") draw(); });
+  $("#lgsteps").addEventListener("click", (e) => { const r = e.target.closest("[data-s]"); if (!r) return; const i = +r.dataset.s, s = LGE.steps[i];
+    const ins = e.target.closest("[data-ins]"); if (ins) { const ta = $("textarea", r); const p = ta.selectionStart ?? ta.value.length; ta.value = ta.value.slice(0, p) + ins.dataset.ins + ta.value.slice(p); s.text = ta.value; ta.focus(); return sim(true); }
+    if (e.target.closest("[data-del]")) { const id = s.id; LGE.steps.splice(i, 1); LGE.steps.forEach((x) => { if (x.next === id) x.next = ""; (x.opts || []).forEach((o) => { if (o.go === id) o.go = ""; }); }); return draw(); }
+    const mv = e.target.closest("[data-mv]"); if (mv) { const j = i + +mv.dataset.mv; if (j >= 0 && j < LGE.steps.length) { [LGE.steps[i], LGE.steps[j]] = [LGE.steps[j], LGE.steps[i]]; draw(); } return; }
+    if (e.target.closest("[data-oadd]")) { s.opts.push({ t: "", go: "" }); return draw(); }
+    const od = e.target.closest("[data-odel]"); if (od) { s.opts.splice(+od.closest("[data-o]").dataset.o, 1); return draw(); } });
+  $(".lgadd").onclick = (e) => { const b = e.target.closest("[data-addt]"); if (!b) return; const t = b.dataset.addt, id = lgNewId();
+    const prev = LGE.steps[LGE.steps.length - 1]; if (prev && !prev.next && ["say", "ask", "lead"].includes(prev.type)) prev.next = id;
+    LGE.steps.push({ id, type: t, text: { say: "", ask: "", pick: "", lead: "Thank you! Our admissions counsellor will call you shortly.", human: "Connecting you to our admissions team. They will reply here shortly.", end: "Thank you for choosing GEMS! 😊" }[t],
+      next: "", ...(t === "ask" ? { save: "", kind: "text", retry: "" } : t === "pick" ? { save: "", opts: [{ t: "", go: "" }, { t: "", go: "" }] } : {}) });
+    draw(); const all = $$(".lgstep"); all[all.length - 1].scrollIntoView({ behavior: "smooth", block: "center" }); $("textarea", all[all.length - 1]).focus(); };
+  ["#lgt", "#lgc", "#lgcode"].forEach((s) => $(s).addEventListener("input", () => { read(); sim(true); }));
   $("#lgback").onclick = () => loaders.leadgen();
-  if ($("#lgdup")) $("#lgdup").onclick = () => lgEdit({ ...LGE, id: "", code: "", status: "Draft", on: 0, title: LGE.title + " (copy)" });
+  if ($("#lgdup")) $("#lgdup").onclick = () => lgEdit({ ...LGE, id: "", code: "", on: 0, title: LGE.title + " (copy)" });
   $("#lgsave").onclick = safe(async () => { read();
     if (!LGE.campus) throw new Error("Pick a campus");
-    const bad = LGE.questions.find((q) => !q.label.trim() || (["one", "many", "list"].includes(q.type) && q.options.length < 2)); if (bad) throw new Error("Each question needs a label, and choice questions need 2+ choices");
+    LGE.steps.forEach((s, i) => { const n = "Step " + (i + 1) + ": ";
+      if (!String(s.text || "").trim() && s.type !== "lead") throw new Error(n + "write the message");
+      if ((s.type === "ask" || s.type === "pick") && !String(s.save || "").trim()) throw new Error(n + "name the sheet column for the answer");
+      if (s.type === "pick") { s.opts = s.opts.filter((o) => o.t.trim()); if (s.opts.length < 2) throw new Error(n + "give at least 2 choices"); } });
+    if (!LGE.steps.length) throw new Error("Add at least one step");
     const id = String(await send("lg_save", { flow: LGE })).trim(); toast("Saved"); await loadData(); LGF = lgData(); lgOpen(LGF.find((x) => x.id === id) || LGF[0]); });
-  drawQs();
-}
-function lgPrev() {
-  const f = LGE, campus = short(f.campus);
-  const intro = f.intro || `Thank you for your interest in GEMS. Tap below to share a few details and our admissions team will call you.`;
-  const field = (q) => { const L = `<div class="fl">${esc(q.label || "Question")}${q.required ? "" : ' <i>(optional)</i>'}</div>`;
-    if (q.type === "short") return L + '<div class="fi"></div>'; if (q.type === "long") return L + '<div class="fi tall"></div>'; if (q.type === "date") return L + '<div class="fi dd">Select date</div>';
-    if (q.type === "list") return L + `<div class="fi dd">${esc(q.options[0] || "Choose")}</div>`;
-    return L + q.options.slice(0, 5).map((o) => `<div class="fo"><span class="${q.type === "many" ? "sq" : "rd"}"></span>${esc(o)}</div>`).join(""); };
-  $("#lgp").innerHTML = `<div class="ph"><div class="phbar"><img src="logo.png" alt=""><div><b>GEMS Education</b><span>WhatsApp Business</span></div></div>
-    <div class="phchat"><div class="bubble me">Hi GEMS! I'd like admission details for ${esc(campus)}. (Code ${esc(f.code || "…")})</div>
-    <div class="bubble">${esc(intro)}<div class="flowbtn">▤ ${esc(f.cta || "Share details")}</div></div></div>
-    <div class="phform"><div class="fh"><span>✕</span><b>${esc(f.title || "Lead form")}</b><span>⋮</span></div><div class="fb"><div class="fsub">Tell us a little about your child</div>${f.questions.map(field).join("")}</div><div class="fbtn">Submit</div><div class="fthx">After submit: “${esc(f.thanks)}”</div></div></div>`;
+  draw();
 }
 function lgOpen(f) {
   if (!f) return loaders.leadgen();
   $("#lglist").hidden = true; $("#lgedit").hidden = true; const box = $("#lgview"); box.hidden = false;
   const [st, sc] = lgState(f), adm = ME.role === "admin", srcs = [""].concat(f.sources || []);
   const cols = [...new Set(f.leads.flatMap((l) => Object.keys(l.answers)))];
-  box.innerHTML = `<div class="head"><div><button class="link" id="lgback2">← All lead forms</button><h2>${esc(f.title)} <span class="pill ${sc}" style="vertical-align:middle">${st}</span></h2><p class="sub">${esc(short(f.campus))} · code ${esc(f.code)} · ${n0(f.n)} leads</p></div>
-    <div class="sp"><button class="btn" id="lged">Edit</button>${f.status !== "Published" ? '<button class="btn dark" id="lgpub">Publish to WhatsApp</button>' : adm ? `<button class="btn ${f.on ? "red" : "dark"}" id="lgon">${f.on ? "Turn replies off" : "Turn replies on"}</button>` : ""}<button class="btn red" id="lgdel">Delete</button></div></div>
+  const top = Math.max(1, f.chats || 0);
+  box.innerHTML = `<div class="head"><div><button class="link" id="lgback2">← All chat journeys</button><h2>${esc(f.title)} <span class="pill ${sc}" style="vertical-align:middle">${st}</span></h2><p class="sub">${esc(short(f.campus))} · code ${esc(f.code)} · ${n0(f.chats)} chats · ${n0(f.n)} leads</p></div>
+    <div class="sp"><button class="btn" id="lged">Edit</button>${adm ? `<button class="btn ${f.on ? "red" : "dark"}" id="lgon">${f.on ? "Switch off" : "Switch on"}</button>` : ""}<button class="btn red" id="lgdel">Delete</button></div></div>
     ${f.error ? `<div class="banner">WhatsApp said: ${esc(f.error)}</div>` : ""}
-    <div class="steps"><div class="${f.status === "Published" ? "done" : "cur"}"><b>1</b>Publish to WhatsApp<span>Meta checks the form; takes a minute.</span></div><div class="${f.on ? "done" : f.status === "Published" ? "cur" : ""}"><b>2</b>Replies on<span>${adm ? "You switch it on." : "An admin switches it on."} Parents who send the code get the form.</span></div><div class="${f.sheet_set ? "done" : ""}"><b>3</b>Google Sheet<span>Every answer is copied there.</span></div><div class="${f.n ? "done" : ""}"><b>4</b>Share links & QR<span>Ads, website, posters.</span></div></div>
-    <div class="card"><h3 class="th">Links and QR codes</h3><div class="lglinks">${srcs.map((s) => `<div class="lglink"><div class="qr" data-qr="${esc(s)}"></div><div><b>${esc(s ? ({ ADS: "Meta / Google ads", WEB: "Website", QR: "Posters & QR", CINEMA: "Cinema", EVENT: "Events" }[s] || s) : "General link")}</b><div class="small muted wrapurl">${esc(lgLink(f, s))}</div><div style="display:flex;gap:6px;margin-top:8px"><button class="btn sm" data-copy="${esc(s)}">Copy link</button><button class="btn sm" data-png="${esc(s)}">Download QR</button></div></div></div>`).join("")}</div>
-      <p class="small muted pad" style="margin:0">For a click-to-WhatsApp ad, put this in the ad's pre-filled message: <b>Hi GEMS! I'd like admission details for ${esc(short(f.campus))}. (Code ${esc(f.code)}-ADS)</b></p></div>
+    <div class="steps"><div class="done"><b>1</b>Build & test<span>Saved. Try it again any time in Edit.</span></div><div class="${f.on ? "done" : "cur"}"><b>2</b>Switch on<span>${adm ? "You switch it on." : "An admin switches it on."} Then parents who send the code get the chat.</span></div><div class="${f.sheet_set ? "done" : ""}"><b>3</b>Google Sheet<span>Every lead is copied there.</span></div><div class="${f.chats ? "done" : ""}"><b>4</b>Share links & QR<span>Ads, website, posters.</span></div></div>
+    <div class="card"><h3 class="th">Where parents drop off</h3><div class="funnel">${f.steps.map((s, i) => { const n = (f.reach || {})[s.id] || 0; return `<div class="frow"><span class="small">${esc(lgLabel(s, i))}</span><div class="fbar"><i style="width:${Math.round(100 * n / top)}%;background:${LGS[s.type][1]}"></i></div><b>${n0(n)}</b></div>`; }).join("")}</div></div>
+    <div class="card"><h3 class="th">Links and QR codes</h3><div class="lglinks">${srcs.map((s) => `<div class="lglink"><div class="qr" data-qr="${esc(s)}"></div><div><b>${esc(s ? (LG_SRCN[s] || s) : "General link")}</b><div class="small muted wrapurl">${esc(lgLink(f, s))}</div><div style="display:flex;gap:6px;margin-top:8px"><button class="btn sm" data-copy="${esc(s)}">Copy link</button><button class="btn sm" data-png="${esc(s)}">Download QR</button></div></div></div>`).join("")}</div>
+      <p class="small muted pad" style="margin:0">For a click-to-WhatsApp ad, put this in the ad's pre-filled message: <b>${esc(lgFirst(f))} (Code ${esc(f.code)}-ADS)</b></p></div>
     <div class="card pad"><h3>Google Sheet ${f.sheet_set ? '<span class="pill ok">Connected</span>' : ""}</h3>${f.sheet_error ? `<div class="banner">Last copy to the sheet failed: ${esc(f.sheet_error)}</div>` : ""}
       <ol class="small" style="margin:0 0 10px;padding-left:18px;display:grid;gap:4px"><li>Open a new Google Sheet → Extensions → Apps Script.</li><li>Replace everything with the code below (Copy code), then click Save.</li><li>Deploy → New deployment → type Web app → Execute as <b>Me</b>, Who has access <b>Anyone</b> → Deploy → allow access.</li><li>Copy the Web app URL (ends in /exec), paste it here and click Connect. A test row appears in the sheet.</li></ol>
       <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" id="lgcode">Copy code</button><input id="lgurl" class="search" style="flex:1" placeholder="https://script.google.com/macros/s/…/exec"><button class="btn dark" id="lgsheet">${f.sheet_set ? "Replace and test" : "Connect"}</button>${f.sheet_set ? '<button class="btn" id="lgtest">Send test row</button>' : ""}</div></div>
-    <div class="card"><div class="ph2"><h3 class="th" style="margin:0">Leads</h3><button class="btn sm" id="lgcsv" ${f.leads.length ? "" : "disabled"}>Download CSV</button></div><div class="scroll"><table><tr><th>When</th><th>WhatsApp</th><th>Came from</th>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}<th>Sheet</th></tr>${f.leads.map((l) => `<tr><td class="small">${dt(l.at)}</td><td>+91 ${esc(l.phone)}${l.lead ? ` <a class="small" href="https://gemseducation.m.frappe.cloud/crm/leads/${esc(l.lead)}" target="_blank" rel="noopener">CRM ↗</a>` : ""}</td><td class="small">${esc(l.source || "General")}</td>${cols.map((c) => `<td>${esc(l.answers[c] || "")}</td>`).join("")}<td>${l.pushed ? '<span class="pill ok">Copied</span>' : f.sheet_set ? '<span class="pill warn">Waiting</span>' : '<span class="pill">No sheet</span>'}</td></tr>`).join("") || `<tr><td colspan="${4 + cols.length}" class="muted">No leads yet.</td></tr>`}</table></div></div>`;
+    <div class="card"><div class="ph2"><h3 class="th" style="margin:0">Leads</h3><button class="btn sm" id="lgcsv" ${f.leads.length ? "" : "disabled"}>Download CSV</button></div><div class="scroll"><table><tr><th>When</th><th>WhatsApp</th><th>Came from</th>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}<th>Talk now</th><th>Sheet</th></tr>${f.leads.map((l) => `<tr><td class="small">${dt(l.at)}</td><td>+91 ${esc(l.phone)}${l.lead ? ` <a class="small" href="https://gemseducation.m.frappe.cloud/crm/leads/${esc(l.lead)}" target="_blank" rel="noopener">CRM ↗</a>` : ""}</td><td class="small">${esc(LG_SRCN[l.source] || l.source || "General")}</td>${cols.map((c) => `<td>${esc(l.answers[c] || "")}</td>`).join("")}<td>${l.human ? '<span class="pill bad">Yes</span>' : ""}</td><td>${l.pushed ? '<span class="pill ok">Copied</span>' : f.sheet_set ? '<span class="pill warn">Waiting</span>' : '<span class="pill">No sheet</span>'}</td></tr>`).join("") || `<tr><td colspan="${5 + cols.length}" class="muted">No leads yet.</td></tr>`}</table></div></div>`;
   $$("[data-qr]", box).forEach((d) => d.appendChild(qrCanvas(lgLink(f, d.dataset.qr), 3)));
   box.onclick = safe(async (e) => {
     const cp = e.target.closest("[data-copy]"), pn = e.target.closest("[data-png]");
@@ -641,17 +728,16 @@ function lgOpen(f) {
   });
   $("#lgback2").onclick = () => loaders.leadgen();
   $("#lged").onclick = () => lgEdit(f);
-  if ($("#lgpub")) $("#lgpub").onclick = safe(async () => { if (!(await confirmBox(`Publish "${f.title}" to WhatsApp? Meta checks it and it becomes a form parents can open. Nothing is sent to anyone until an admin turns replies on.`))) return; await send("lg_publish", { id: f.id }); toast("Published"); await loadData(); lgOpen(lgData().find((x) => x.id === f.id)); });
-  if ($("#lgon")) $("#lgon").onclick = safe(async () => { const on = !f.on; if (!(await confirmBox(on ? `Turn replies on? Any parent who messages the code ${f.code} gets this form on WhatsApp (within 10 minutes).` : "Turn replies off? Parents who send the code get nothing."))) return; await send("lg_toggle", { id: f.id, on: on ? 1 : 0 }); await loadData(); lgOpen(lgData().find((x) => x.id === f.id)); });
+  if ($("#lgon")) $("#lgon").onclick = safe(async () => { const on = !f.on; if (!(await confirmBox(on ? `Switch on "${f.title}"? Any parent who messages the code ${f.code} starts this chat on WhatsApp.` : "Switch off? Parents who send the code get nothing; chats already running stop."))) return; await send("lg_toggle", { id: f.id, on: on ? 1 : 0 }); await loadData(); lgOpen(lgData().find((x) => x.id === f.id)); });
   $("#lgdel").onclick = safe(async () => { if (!(await confirmBox(`Delete "${f.title}"? Its leads stay in your Google Sheet.`))) return; await send("lg_delete", { id: f.id }); await loadData(); loaders.leadgen(); });
   $("#lgcode").onclick = safe(async () => { await navigator.clipboard.writeText(SHEET_CODE); toast("Code copied: paste it in Apps Script"); });
   $("#lgsheet").onclick = safe(async () => { const u = $("#lgurl").value.trim(); if (!u) throw new Error("Paste the Web app URL first"); await send("lg_sheet", { id: f.id, url: u }); toast("Connected: check the sheet for a test row"); await loadData(); lgOpen(lgData().find((x) => x.id === f.id)); });
   if ($("#lgtest")) $("#lgtest").onclick = safe(async () => { await send("lg_sheet", { id: f.id }); toast("Test row sent"); });
-  $("#lgcsv").onclick = () => { const head = ["When", "WhatsApp", "Came from", ...cols]; const q = (x) => `"${String(x ?? "").replace(/"/g, '""')}"`;
-    const csv = [head, ...f.leads.map((l) => [l.at, "+91" + l.phone, l.source || "General", ...cols.map((c) => l.answers[c] || "")])].map((r) => r.map(q).join(",")).join("\n");
+  $("#lgcsv").onclick = () => { const head = ["When", "WhatsApp", "Came from", ...cols, "Talk now"]; const q = (x) => `"${String(x ?? "").replace(/"/g, '""')}"`;
+    const csv = [head, ...f.leads.map((l) => [l.at, "+91" + l.phone, l.source || "General", ...cols.map((c) => l.answers[c] || ""), l.human ? "Yes" : ""])].map((r) => r.map(q).join(",")).join("\n");
     const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); a.download = `${f.code}-leads.csv`; a.click(); };
 }
-const SHEET_CODE = `// GEMS WhatsApp lead forms -> this sheet. Paste in Extensions > Apps Script, then Deploy > New deployment > Web app (Execute as: Me, Who has access: Anyone).
+const SHEET_CODE = `// GEMS WhatsApp chat journeys -> this sheet. Paste in Extensions > Apps Script, then Deploy > New deployment > Web app (Execute as: Me, Who has access: Anyone).
 function doPost(e) {
   var d = JSON.parse(e.postData.contents), a = d.answers || {};
   var sh = SpreadsheetApp.getActiveSpreadsheet().getSheets()[0];
