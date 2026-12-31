@@ -128,14 +128,34 @@ async function unlock(uid, e, raw) {
   const inner = JSON.parse(utf8(await crypto.subtle.decrypt({ name: "AES-GCM", iv: kb.slice(0, 12) }, kek, kb.slice(12))));
   PK = await crypto.subtle.importKey("pkcs8", b64(inner.pk), OAEP, false, ["decrypt"]);
   NAME = inner.name || "";
+  if (e.campuses === "agency-tmp") return;
   if (e.service || (e.campuses === "central" && !e.manager && !e.admin)) throw new Error("This login has no access to the WhatsApp portal");
   UID = uid;
   ME = { name: NAME, role: e.admin ? "admin" : e.campuses === "counsellor" ? "counsellor" : (e.campuses === "all" || (e.campuses === "central" && e.manager)) ? "all" : "campus", scope: Array.isArray(e.campuses) ? e.campuses : "all" };
 }
+const AUDIT_LOGINS = "https://raw.githubusercontent.com/gemseducationindia/gems-marketing-audit/main/logins.json", AUDIT_SESSION = "gems-audit-session";   // marketing agency logins
+const isAgency = (e) => e && !e.hub && !e.admin && !e.service;
+async function unlockAgency(uid, e, raw) {
+  await unlock(uid, { ...e, campuses: "agency-tmp" }, raw);
+  UID = uid;
+  ME = { name: NAME, role: "agency", scope: Array.isArray(e.campuses) ? e.campuses : "all" };
+}
 async function signIn(user, pass) {
   const uid = hex(await crypto.subtle.digest("SHA-256", enc("gems-productivity:" + user.trim().toLowerCase()))).slice(0, 32);
   const L = await (await fetch(LOGINS + "?t=" + Date.now(), { cache: "no-store" })).json();
-  const e = L[uid]; if (!e) throw new Error("Username or password is wrong");
+  const e = L[uid];
+  if (!e) {   // not a hub login: a marketing agency login?
+    const au = hex(await crypto.subtle.digest("SHA-256", enc("gems-audit:" + user.trim().toLowerCase()))).slice(0, 32);
+    const A = await (await fetch(AUDIT_LOGINS + "?t=" + Date.now(), { cache: "no-store" })).json(), ae = A[au];
+    if (!isAgency(ae)) throw new Error("Username or password is wrong");
+    let raw;
+    try { const base = await crypto.subtle.importKey("raw", enc(pass), "PBKDF2", false, ["deriveBits"]); raw = await crypto.subtle.deriveBits({ name: "PBKDF2", salt: b64(ae.salt), iterations: ae.iter, hash: "SHA-256" }, base, 256); await unlockAgency(au, ae, raw); }
+    catch (err) { throw new Error("Username or password is wrong"); }
+    if (!NAME) NAME = ME.name = user.trim();
+    await loadData();
+    try { localStorage.setItem(AUDIT_SESSION, JSON.stringify({ u: au, k: toB64(raw) })); } catch (x) {}
+    return NAME;
+  }
   let raw;
   try {
     const base = await crypto.subtle.importKey("raw", enc(pass), "PBKDF2", false, ["deriveBits"]);
@@ -149,7 +169,8 @@ async function signIn(user, pass) {
 }
 function signOut() {
   if (ME) { USAGE.log("signout"); USAGE.flush(true); }
-  store.clear(); PK = null; V = null; ME = null; UID = ""; ACCESS = null; $("#app").hidden = true; $("#gate").hidden = false;
+  store.clear(); if (ME && ME.role === "agency") try { localStorage.removeItem(AUDIT_SESSION); } catch (x) {}
+  PK = null; V = null; ME = null; UID = ""; ACCESS = null; $("#app").hidden = true; $("#gate").hidden = false;
 }
 $("#signin").addEventListener("submit", async (ev) => {
   ev.preventDefault(); $("#err").textContent = ""; const b = $("#go"); b.disabled = true; b.textContent = "Signing in…";
@@ -159,26 +180,26 @@ $("#signin").addEventListener("submit", async (ev) => {
 });
 $("#signout").addEventListener("click", signOut);
 
-const TABS = { counsellor: ["inbox"], campus: ["dash", "inbox", "blasts", "journeys", "templates"], all: ["dash", "inbox", "blasts", "journeys", "templates"], admin: ["dash", "inbox", "blasts", "journeys", "templates", "settings", "usage"] };
+const TABS = { counsellor: ["inbox"], agency: ["leadgen"], campus: ["dash", "inbox", "blasts", "journeys", "templates"], all: ["dash", "inbox", "blasts", "journeys", "templates"], admin: ["dash", "inbox", "blasts", "journeys", "templates", "leadgen", "settings", "usage"] };
 let POLL = null;
 async function start(user) {
   $("#splash").hidden = true; $("#gate").hidden = true; $("#app").hidden = false;
   USAGE.start();
   const tabs = TABS[ME.role] || TABS.campus;
-  $("#mename").innerHTML = `<b>${esc(user)}</b> · ${esc({ admin: "Admin", all: "All campuses", counsellor: "Counsellor", campus: (Array.isArray(ME.scope) ? ME.scope : []).map(short).join(", ") }[ME.role] || "")}`;
+  $("#mename").innerHTML = `<b>${esc(user)}</b> · ${esc({ admin: "Admin", all: "All campuses", counsellor: "Counsellor", agency: "Marketing" + (Array.isArray(ME.scope) ? " · " + ME.scope.map(short).join(", ") : ""), campus: (Array.isArray(ME.scope) ? ME.scope : []).map(short).join(", ") }[ME.role] || "")}`;
   $$("#nav .tab").forEach((b) => (b.hidden = !tabs.includes(b.dataset.v)));
   banner();
   const v = (location.hash || "").slice(1);
-  go(tabs.includes(v) ? v : ME.role === "counsellor" ? "inbox" : tabs[0]);
+  go(tabs.includes(v) ? v : tabs[0]);
   inboxBadge();
   clearInterval(POLL);
   POLL = setInterval(async () => { try { const old = AT; await loadData(); if (AT !== old) { banner(); inboxBadge(); const cur = (location.hash || "#dash").slice(1); if (["dash", "inbox"].includes(cur)) (loaders[cur] || (() => {}))(); } } catch (e) {} }, 120000);
 }
 function banner() {
   const b = $("#banner");
-  const off = !V.settings.master_switch && ME.role !== "counsellor", wr = !ACCESS;
+  const off = !V.settings.master_switch && !["counsellor", "agency"].includes(ME.role), wr = !ACCESS;
   b.hidden = !off && !wr;
-  b.textContent = (off ? "Master switch is OFF: journeys and WhatsApp blasts send nothing. " : "") + (wr ? (ME.role === "counsellor" ? "View only for now: replies from this page are not switched on yet." : "View only for now: changes are not set up yet.") : "") + "  Data as of " + dt(AT) + ".";
+  b.textContent = (off ? "Master switch is OFF: journeys and WhatsApp blasts send nothing. " : "") + (wr ? (ME.role === "counsellor" ? "View only for now: replies from this page are not switched on yet." : ME.role === "agency" ? "View only for now: saving forms is not switched on yet. Ask the GEMS admin." : "View only for now: changes are not set up yet.") : "") + "  Data as of " + dt(AT) + ".";
 }
 
 // ---------------- navigation ----------------
@@ -506,6 +527,142 @@ loaders.settings = safe(async () => {
   $("#ssave").onclick = safe(async () => { await api("settings", { set: { send_start: +$("#ss").value, send_end: +$("#se").value, daily_cap: +$("#sc").value, per_run: +$("#sb").value } }); toast("Saved"); });
 });
 
+
+// ---------------- lead gen: forms inside WhatsApp (admins + marketing agency logins, own campuses) ----------------
+const WA_NUMBER = "917738797874";
+const LGT = { short: ["Short answer", 20], long: ["Long answer", 20], one: ["Pick one", 30], many: ["Pick several", 30], list: ["Dropdown", 20], date: ["Date", 40] };
+const LG_PRESET = [{ label: "Parent's name", type: "short", required: 1, options: [] }, { label: "Child's name", type: "short", required: 1, options: [] },
+  { label: "Grade for 2027-28", type: "list", required: 1, options: ["Pre-Nursery", "Nursery", "KG 1", "KG 2", "Grade 1", "Grade 2", "Grade 3", "Grade 4", "Grade 5", "Grade 6+"] },
+  { label: "Best time to call", type: "one", required: 0, options: ["Morning", "Afternoon", "Evening"] }];
+const LG_SOURCES = ["ADS", "WEB", "QR", "CINEMA", "EVENT"];
+let LGF = [], LGE = null;
+const lgData = () => ((ADM && ADM.leadgen) || (V && V.leadgen) || []);
+const lgCampuses = () => (ME.role === "agency" && Array.isArray(ME.scope) ? ME.scope : (CFG.territories || []));
+const lgLink = (f, src) => `https://wa.me/${WA_NUMBER}?text=${encodeURIComponent(`Hi GEMS! I'd like admission details for ${short(f.campus)}. (Code ${f.code}${src ? "-" + src : ""})`)}`;
+const lgState = (f) => f.status !== "Published" ? ["Draft", "warn"] : f.on ? ["Live", "ok"] : ["On WhatsApp, replies off", "c"];
+function qrCanvas(text, px = 8) {
+  const q = qrcode(0, "M"); q.addData(text); q.make();
+  const n = q.getModuleCount(), m = 4, c = document.createElement("canvas"); c.width = c.height = (n + m * 2) * px;
+  const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.fillStyle = "#041E42";
+  for (let r = 0; r < n; r++) for (let k = 0; k < n; k++) if (q.isDark(r, k)) g.fillRect((k + m) * px, (r + m) * px, px, px);
+  return c;
+}
+loaders.leadgen = safe(async () => {
+  $("#lglist").hidden = false; $("#lgedit").hidden = true; $("#lgview").hidden = true;
+  LGF = lgData();
+  const all = LGF.flatMap((f) => f.leads), d7 = fmt7();
+  $("#lgkpi").innerHTML = [[LGF.filter((f) => f.on).length + " / " + LGF.length, "Forms live", "g"], [LGF.reduce((a, f) => a + f.today, 0), "Leads today", "w"], [all.filter((l) => l.at >= d7).length, "Leads in 7 days", "c"], [LGF.filter((f) => f.sheet_set).length, "Google Sheets connected", ""]]
+    .map(([b, l, c]) => `<div class="kpi ${c}"><b>${esc(b)}</b><span>${esc(l)}</span></div>`).join("");
+  $("#lgcards").innerHTML = LGF.map((f, i) => { const [st, sc] = lgState(f);
+    return `<div class="lgcard" data-i="${i}"><div class="lgtop"><b>${esc(f.title)}</b><span class="pill ${sc}">${st}</span></div>
+      <div class="tags"><span class="pill">${esc(short(f.campus))}</span><span class="pill c">Code ${esc(f.code)}</span>${f.sheet_set ? '<span class="pill ok">Sheet connected</span>' : '<span class="pill">No sheet yet</span>'}</div>
+      <div class="tstats"><div><b>${n0(f.sent)}</b><span>Forms sent</span></div><div><b>${n0(f.n)}</b><span>Leads</span></div><div><b>${n0(f.today)}</b><span>Today</span></div></div>
+      <div class="tfoot"><span>${esc(f.by_name || "")} · ${ago(f.modified)}</span><span class="link">Open →</span></div></div>`; }).join("") ||
+    `<div class="card pad empty" style="grid-column:1/-1"><img src="logo.png" alt=""><b>No lead forms yet</b><span>Start with + New lead form. A ready-made admissions form is filled in for you.</span></div>`;
+});
+const fmt7 = () => { const d = new Date(Date.now() - 6 * 864e5); return d.toISOString().slice(0, 10); };
+$("#lgcards").addEventListener("click", (e) => { const c = e.target.closest("[data-i]"); if (c) lgOpen(LGF[c.dataset.i]); });
+$("#lgnew").addEventListener("click", () => lgEdit({ title: "Admissions enquiry", campus: lgCampuses()[0] || "", intro: "", cta: "Share details", questions: JSON.parse(JSON.stringify(LG_PRESET)), thanks: "Thank you! Our admissions team will call you shortly.", sources: LG_SOURCES.slice() }));
+
+function lgEdit(f) {
+  LGE = JSON.parse(JSON.stringify(f)); LGE.questions = LGE.questions || [];
+  const live = f.status === "Published";
+  $("#lglist").hidden = true; $("#lgview").hidden = true; const box = $("#lgedit"); box.hidden = false;
+  box.innerHTML = `<div class="head"><div><button class="link" id="lgback">← All lead forms</button><h2>${f.id ? "Edit lead form" : "New lead form"}</h2>${live ? '<p class="sub">Live on WhatsApp: the questions are fixed. Use Duplicate to change them.</p>' : ""}</div>
+    <div class="sp">${f.id ? '<button class="btn" id="lgdup">Duplicate</button>' : ""}<button class="btn dark" id="lgsave">Save</button></div></div>
+    <div class="lgbld"><div class="card pad form">
+      <div class="row"><div><label>Form name (for you)</label><input id="lgt" value="${esc(LGE.title)}" maxlength="60"></div>
+        <div><label>Campus</label><select id="lgc">${lgCampuses().map((t) => `<option value="${esc(t)}" ${t === LGE.campus ? "selected" : ""}>${esc(short(t))}</option>`).join("")}</select></div>
+        <div><label>Code (in the parent's first message)</label><input id="lgcode" value="${esc(LGE.code || "")}" placeholder="e.g. KAL1" maxlength="8" ${f.id ? "disabled" : ""}></div></div>
+      <label>Message the parent gets with the button</label><textarea id="lgi" maxlength="900" placeholder="Thank you for your interest in GEMS Millennium School, Kalyan! Tap below to share a few details and our admissions team will call you.">${esc(LGE.intro || "")}</textarea>
+      <div class="row"><div><label>Button text</label><input id="lgcta" value="${esc(LGE.cta)}" maxlength="20"></div><div><label>Thank-you line after submit</label><input id="lgth" value="${esc(LGE.thanks)}" maxlength="80"></div></div>
+      <h3 style="margin-top:22px">Questions <span class="small muted">(the parent's WhatsApp number comes automatically)</span></h3>
+      <div id="lgqs"></div>${live ? "" : '<button class="btn sm" id="lgadd" type="button">+ Add question</button>'}
+      <h3 style="margin-top:22px">Where you'll share it</h3><p class="small muted" style="margin:0 0 6px">One link and QR code per place, so each lead shows where it came from.</p>
+      <div class="chips" id="lgsrc">${[...new Set([...LG_SOURCES, ...(LGE.sources || [])])].map((s) => `<label><input type="checkbox" value="${s}" ${(LGE.sources || []).includes(s) ? "checked" : ""}>${esc({ ADS: "Meta / Google ads", WEB: "Website", QR: "Posters & QR", CINEMA: "Cinema", EVENT: "Events" }[s] || s)}</label>`).join("")}</div>
+    </div>
+    <div class="lgprev"><div class="small muted" style="margin-bottom:8px">What the parent sees</div><div id="lgp"></div></div></div>`;
+  const drawQs = () => {
+    $("#lgqs").innerHTML = LGE.questions.map((q, i) => `<div class="lgq" data-q="${i}"><div class="row"><div><label>Question ${i + 1}</label><input data-k="label" value="${esc(q.label)}" maxlength="${LGT[q.type][1]}" ${live ? "disabled" : ""}></div>
+      <div><label>Type</label><select data-k="type" ${live ? "disabled" : ""}>${Object.entries(LGT).map(([k, [l]]) => `<option value="${k}" ${q.type === k ? "selected" : ""}>${l}</option>`).join("")}</select></div></div>
+      ${["one", "many", "list"].includes(q.type) ? `<label>Choices (one per line, up to 10)</label><textarea data-k="options" rows="3" ${live ? "disabled" : ""}>${esc(q.options.join("\n"))}</textarea>` : ""}
+      <div class="qfoot"><label class="inl"><input type="checkbox" data-k="required" ${q.required ? "checked" : ""} ${live ? "disabled" : ""}> Required</label>${live ? "" : `<span><button class="btn sm" type="button" data-mv="-1">↑</button> <button class="btn sm" type="button" data-mv="1">↓</button> <button class="btn sm red" type="button" data-del>Remove</button></span>`}</div></div>`).join("");
+    lgPrev();
+  };
+  const read = () => { LGE.title = $("#lgt").value; LGE.campus = $("#lgc").value; LGE.code = $("#lgcode").value; LGE.intro = $("#lgi").value; LGE.cta = $("#lgcta").value; LGE.thanks = $("#lgth").value; LGE.sources = $$("#lgsrc input:checked").map((x) => x.value); };
+  $("#lgqs").addEventListener("input", (e) => { const r = e.target.closest("[data-q]"), k = e.target.dataset.k; if (!r || !k) return; const q = LGE.questions[r.dataset.q];
+    if (k === "options") q.options = e.target.value.split("\n").map((x) => x.trim()).filter(Boolean).slice(0, 10); else if (k === "required") q.required = e.target.checked ? 1 : 0; else q[k] = e.target.value;
+    if (k === "type") { q.label = q.label.slice(0, LGT[q.type][1]); drawQs(); } else lgPrev(); });
+  $("#lgqs").addEventListener("click", (e) => { const r = e.target.closest("[data-q]"); if (!r) return; const i = +r.dataset.q;
+    if (e.target.closest("[data-del]")) { LGE.questions.splice(i, 1); drawQs(); }
+    const mv = e.target.closest("[data-mv]"); if (mv) { const j = i + +mv.dataset.mv; if (j >= 0 && j < LGE.questions.length) { [LGE.questions[i], LGE.questions[j]] = [LGE.questions[j], LGE.questions[i]]; drawQs(); } } });
+  ["#lgt", "#lgc", "#lgi", "#lgcta", "#lgth"].forEach((s) => $(s).addEventListener("input", () => { read(); lgPrev(); }));
+  if ($("#lgadd")) $("#lgadd").onclick = () => { if (LGE.questions.length >= 8) return toast("Keep it short: 8 questions at most"); LGE.questions.push({ label: "", type: "short", required: 0, options: [] }); drawQs(); };
+  $("#lgback").onclick = () => loaders.leadgen();
+  if ($("#lgdup")) $("#lgdup").onclick = () => lgEdit({ ...LGE, id: "", code: "", status: "Draft", on: 0, title: LGE.title + " (copy)" });
+  $("#lgsave").onclick = safe(async () => { read();
+    if (!LGE.campus) throw new Error("Pick a campus");
+    const bad = LGE.questions.find((q) => !q.label.trim() || (["one", "many", "list"].includes(q.type) && q.options.length < 2)); if (bad) throw new Error("Each question needs a label, and choice questions need 2+ choices");
+    const id = String(await send("lg_save", { flow: LGE })).trim(); toast("Saved"); await loadData(); LGF = lgData(); lgOpen(LGF.find((x) => x.id === id) || LGF[0]); });
+  drawQs();
+}
+function lgPrev() {
+  const f = LGE, campus = short(f.campus);
+  const intro = f.intro || `Thank you for your interest in GEMS. Tap below to share a few details and our admissions team will call you.`;
+  const field = (q) => { const L = `<div class="fl">${esc(q.label || "Question")}${q.required ? "" : ' <i>(optional)</i>'}</div>`;
+    if (q.type === "short") return L + '<div class="fi"></div>'; if (q.type === "long") return L + '<div class="fi tall"></div>'; if (q.type === "date") return L + '<div class="fi dd">Select date</div>';
+    if (q.type === "list") return L + `<div class="fi dd">${esc(q.options[0] || "Choose")}</div>`;
+    return L + q.options.slice(0, 5).map((o) => `<div class="fo"><span class="${q.type === "many" ? "sq" : "rd"}"></span>${esc(o)}</div>`).join(""); };
+  $("#lgp").innerHTML = `<div class="ph"><div class="phbar"><img src="logo.png" alt=""><div><b>GEMS Education</b><span>WhatsApp Business</span></div></div>
+    <div class="phchat"><div class="bubble me">Hi GEMS! I'd like admission details for ${esc(campus)}. (Code ${esc(f.code || "…")})</div>
+    <div class="bubble">${esc(intro)}<div class="flowbtn">▤ ${esc(f.cta || "Share details")}</div></div></div>
+    <div class="phform"><div class="fh"><span>✕</span><b>${esc(f.title || "Lead form")}</b><span>⋮</span></div><div class="fb"><div class="fsub">Tell us a little about your child</div>${f.questions.map(field).join("")}</div><div class="fbtn">Submit</div><div class="fthx">After submit: “${esc(f.thanks)}”</div></div></div>`;
+}
+function lgOpen(f) {
+  if (!f) return loaders.leadgen();
+  $("#lglist").hidden = true; $("#lgedit").hidden = true; const box = $("#lgview"); box.hidden = false;
+  const [st, sc] = lgState(f), adm = ME.role === "admin", srcs = [""].concat(f.sources || []);
+  const cols = [...new Set(f.leads.flatMap((l) => Object.keys(l.answers)))];
+  box.innerHTML = `<div class="head"><div><button class="link" id="lgback2">← All lead forms</button><h2>${esc(f.title)} <span class="pill ${sc}" style="vertical-align:middle">${st}</span></h2><p class="sub">${esc(short(f.campus))} · code ${esc(f.code)} · ${n0(f.n)} leads</p></div>
+    <div class="sp"><button class="btn" id="lged">Edit</button>${f.status !== "Published" ? '<button class="btn dark" id="lgpub">Publish to WhatsApp</button>' : adm ? `<button class="btn ${f.on ? "red" : "dark"}" id="lgon">${f.on ? "Turn replies off" : "Turn replies on"}</button>` : ""}<button class="btn red" id="lgdel">Delete</button></div></div>
+    ${f.error ? `<div class="banner">WhatsApp said: ${esc(f.error)}</div>` : ""}
+    <div class="steps"><div class="${f.status === "Published" ? "done" : "cur"}"><b>1</b>Publish to WhatsApp<span>Meta checks the form; takes a minute.</span></div><div class="${f.on ? "done" : f.status === "Published" ? "cur" : ""}"><b>2</b>Replies on<span>${adm ? "You switch it on." : "An admin switches it on."} Parents who send the code get the form.</span></div><div class="${f.sheet_set ? "done" : ""}"><b>3</b>Google Sheet<span>Every answer is copied there.</span></div><div class="${f.n ? "done" : ""}"><b>4</b>Share links & QR<span>Ads, website, posters.</span></div></div>
+    <div class="card"><h3 class="th">Links and QR codes</h3><div class="lglinks">${srcs.map((s) => `<div class="lglink"><div class="qr" data-qr="${esc(s)}"></div><div><b>${esc(s ? ({ ADS: "Meta / Google ads", WEB: "Website", QR: "Posters & QR", CINEMA: "Cinema", EVENT: "Events" }[s] || s) : "General link")}</b><div class="small muted wrapurl">${esc(lgLink(f, s))}</div><div style="display:flex;gap:6px;margin-top:8px"><button class="btn sm" data-copy="${esc(s)}">Copy link</button><button class="btn sm" data-png="${esc(s)}">Download QR</button></div></div></div>`).join("")}</div>
+      <p class="small muted pad" style="margin:0">For a click-to-WhatsApp ad, put this in the ad's pre-filled message: <b>Hi GEMS! I'd like admission details for ${esc(short(f.campus))}. (Code ${esc(f.code)}-ADS)</b></p></div>
+    <div class="card pad"><h3>Google Sheet ${f.sheet_set ? '<span class="pill ok">Connected</span>' : ""}</h3>${f.sheet_error ? `<div class="banner">Last copy to the sheet failed: ${esc(f.sheet_error)}</div>` : ""}
+      <ol class="small" style="margin:0 0 10px;padding-left:18px;display:grid;gap:4px"><li>Open a new Google Sheet → Extensions → Apps Script.</li><li>Replace everything with the code below (Copy code), then click Save.</li><li>Deploy → New deployment → type Web app → Execute as <b>Me</b>, Who has access <b>Anyone</b> → Deploy → allow access.</li><li>Copy the Web app URL (ends in /exec), paste it here and click Connect. A test row appears in the sheet.</li></ol>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" id="lgcode">Copy code</button><input id="lgurl" class="search" style="flex:1" placeholder="https://script.google.com/macros/s/…/exec"><button class="btn dark" id="lgsheet">${f.sheet_set ? "Replace and test" : "Connect"}</button>${f.sheet_set ? '<button class="btn" id="lgtest">Send test row</button>' : ""}</div></div>
+    <div class="card"><div class="ph2"><h3 class="th" style="margin:0">Leads</h3><button class="btn sm" id="lgcsv" ${f.leads.length ? "" : "disabled"}>Download CSV</button></div><div class="scroll"><table><tr><th>When</th><th>WhatsApp</th><th>Came from</th>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}<th>Sheet</th></tr>${f.leads.map((l) => `<tr><td class="small">${dt(l.at)}</td><td>+91 ${esc(l.phone)}${l.lead ? ` <a class="small" href="https://gemseducation.m.frappe.cloud/crm/leads/${esc(l.lead)}" target="_blank" rel="noopener">CRM ↗</a>` : ""}</td><td class="small">${esc(l.source || "General")}</td>${cols.map((c) => `<td>${esc(l.answers[c] || "")}</td>`).join("")}<td>${l.pushed ? '<span class="pill ok">Copied</span>' : f.sheet_set ? '<span class="pill warn">Waiting</span>' : '<span class="pill">No sheet</span>'}</td></tr>`).join("") || `<tr><td colspan="${4 + cols.length}" class="muted">No leads yet.</td></tr>`}</table></div></div>`;
+  $$("[data-qr]", box).forEach((d) => d.appendChild(qrCanvas(lgLink(f, d.dataset.qr), 3)));
+  box.onclick = safe(async (e) => {
+    const cp = e.target.closest("[data-copy]"), pn = e.target.closest("[data-png]");
+    if (cp) { await navigator.clipboard.writeText(lgLink(f, cp.dataset.copy)); toast("Link copied"); }
+    if (pn) { const a = document.createElement("a"); a.href = qrCanvas(lgLink(f, pn.dataset.png), 16).toDataURL("image/png"); a.download = `${f.code}${pn.dataset.png ? "-" + pn.dataset.png : ""}-whatsapp-qr.png`; a.click(); }
+  });
+  $("#lgback2").onclick = () => loaders.leadgen();
+  $("#lged").onclick = () => lgEdit(f);
+  if ($("#lgpub")) $("#lgpub").onclick = safe(async () => { if (!(await confirmBox(`Publish "${f.title}" to WhatsApp? Meta checks it and it becomes a form parents can open. Nothing is sent to anyone until an admin turns replies on.`))) return; await send("lg_publish", { id: f.id }); toast("Published"); await loadData(); lgOpen(lgData().find((x) => x.id === f.id)); });
+  if ($("#lgon")) $("#lgon").onclick = safe(async () => { const on = !f.on; if (!(await confirmBox(on ? `Turn replies on? Any parent who messages the code ${f.code} gets this form on WhatsApp (within 10 minutes).` : "Turn replies off? Parents who send the code get nothing."))) return; await send("lg_toggle", { id: f.id, on: on ? 1 : 0 }); await loadData(); lgOpen(lgData().find((x) => x.id === f.id)); });
+  $("#lgdel").onclick = safe(async () => { if (!(await confirmBox(`Delete "${f.title}"? Its leads stay in your Google Sheet.`))) return; await send("lg_delete", { id: f.id }); await loadData(); loaders.leadgen(); });
+  $("#lgcode").onclick = safe(async () => { await navigator.clipboard.writeText(SHEET_CODE); toast("Code copied: paste it in Apps Script"); });
+  $("#lgsheet").onclick = safe(async () => { const u = $("#lgurl").value.trim(); if (!u) throw new Error("Paste the Web app URL first"); await send("lg_sheet", { id: f.id, url: u }); toast("Connected: check the sheet for a test row"); await loadData(); lgOpen(lgData().find((x) => x.id === f.id)); });
+  if ($("#lgtest")) $("#lgtest").onclick = safe(async () => { await send("lg_sheet", { id: f.id }); toast("Test row sent"); });
+  $("#lgcsv").onclick = () => { const head = ["When", "WhatsApp", "Came from", ...cols]; const q = (x) => `"${String(x ?? "").replace(/"/g, '""')}"`;
+    const csv = [head, ...f.leads.map((l) => [l.at, "+91" + l.phone, l.source || "General", ...cols.map((c) => l.answers[c] || "")])].map((r) => r.map(q).join(",")).join("\n");
+    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); a.download = `${f.code}-leads.csv`; a.click(); };
+}
+const SHEET_CODE = `// GEMS WhatsApp lead forms -> this sheet. Paste in Extensions > Apps Script, then Deploy > New deployment > Web app (Execute as: Me, Who has access: Anyone).
+function doPost(e) {
+  var d = JSON.parse(e.postData.contents), a = d.answers || {};
+  var sh = SpreadsheetApp.getActiveSpreadsheet().getSheets()[0];
+  var base = { "Time": d.time, "Form": d.flow, "Campus": d.campus, "WhatsApp": d.phone, "Came from": d.source };
+  if (sh.getLastRow() === 0) sh.appendRow(Object.keys(base));
+  var head = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0];
+  Object.keys(a).forEach(function (k) { if (head.indexOf(k) < 0) { head.push(k); sh.getRange(1, head.length).setValue(k); } });
+  sh.appendRow(head.map(function (h) { return h in base ? base[h] : (a[h] || ""); }));
+  return ContentService.createTextOutput('{"ok":true}').setMimeType(ContentService.MimeType.JSON);
+}`;
+
 // ---------------- dialogs ----------------
 // ---------------- usage log: sign-ins, activity, tabs and changes, with IP and rough place (admins read it) ----------------
 const USAGE = (() => {
@@ -566,12 +723,12 @@ const USAGE = (() => {
 })();
 
 const EV = { signin: "Signed in", signout: "Signed out", visit: "Came back to the page", tab: "Opened", active: "Active", action: "Changed" };
-const TABN = { dash: "Dashboard", inbox: "Inbox", blasts: "WhatsApp blast", journeys: "Journeys", templates: "Templates", settings: "Settings", usage: "Usage" };
+const TABN = { dash: "Dashboard", inbox: "Inbox", leadgen: "Lead gen", blasts: "WhatsApp blast", journeys: "Journeys", templates: "Templates", settings: "Settings", usage: "Usage" };
 loaders.usage = safe(async () => {
   if (ME.role !== "admin") return;
   await loadData();
   const all = (ADM && ADM.usage) || [];
-  const roleOf = Object.fromEntries(((ADM && ADM.access) || []).map((a) => [a.login, a.role === "campus" ? a.campuses.map(short).join(", ") : a.role === "admin" ? "Admin" : a.role === "counsellor" ? "Counsellor " + (a.who || "") : "All campuses"]));
+  const roleOf = Object.fromEntries(((ADM && ADM.access) || []).map((a) => [a.login, a.role === "campus" ? a.campuses.map(short).join(", ") : a.role === "admin" ? "Admin" : a.role === "counsellor" ? "Counsellor " + (a.who || "") : a.role === "agency" ? "Agency " + (a.campuses || []).map(short).join(", ") : "All campuses"]));
   const who = (x) => x.name || roleOf[x.u] || "login " + x.u.slice(0, 6);
   const people = [...new Map(all.map((x) => [x.u, who(x)])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
   const sel = $("#uwho"), cur = sel.value;
@@ -618,6 +775,11 @@ function promptBox(text, ph) { return new Promise((res) => { $("#mbox").innerHTM
         await new Promise((r) => setTimeout(r, 1500));
       }
     }
+  }
+  let as = null; try { as = JSON.parse(localStorage.getItem(AUDIT_SESSION)); } catch (x) {}
+  if (as && as.u && as.k) {
+    try { const A = await (await fetch(AUDIT_LOGINS + "?t=" + Date.now(), { cache: "no-store" })).json();
+      if (isAgency(A[as.u])) { await unlockAgency(as.u, A[as.u], b64(as.k)); await loadData(); await start(NAME || "Signed in"); return; } } catch (e) {}
   }
   $("#splash").hidden = true; $("#gate").hidden = false; $("#user").focus();
 })();

@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>GEMS WhatsApp</title><meta name="robots" content="noindex">
 <link rel="icon" type="image/png" href="favicon.png"><link rel="apple-touch-icon" href="logo.png">
-<link rel="stylesheet" href="app.css?v=20261231d"></head>
+<link rel="stylesheet" href="app.css?v=20261231f"></head>
 <body>
 <div id="waj">
 <div id="splash"><img src="logo.png" alt=""><div class="dotspin"></div><p>Signing you in…</p></div>
@@ -30,6 +30,7 @@
       <button class="tab" data-v="blasts">WhatsApp blast</button>
       <button class="tab" data-v="journeys">Journeys</button>
       <button class="tab" data-v="templates">Templates</button>
+      <button class="tab" data-v="leadgen">Lead gen</button>
       <button class="tab" data-v="settings" data-admin hidden>Settings</button>
       <button class="tab" data-v="usage" data-admin hidden>Usage</button>
     </nav></div>
@@ -95,6 +96,16 @@
     </section>
 
     <!-- SETTINGS -->
+    <section data-p="leadgen" hidden>
+      <div id="lglist">
+        <div class="head"><div><h2>Lead gen</h2><p class="sub">Forms that open inside WhatsApp. A parent taps your link, ad or QR code, fills 3–5 questions in about 30 seconds, and the answers land in your Google Sheet.</p></div>
+          <div class="sp"><button class="btn dark" id="lgnew">+ New lead form</button></div></div>
+        <div class="kpis" id="lgkpi"></div>
+        <div class="lggrid" id="lgcards"></div>
+      </div>
+      <div id="lgedit" hidden></div>
+      <div id="lgview" hidden></div>
+    </section>
     <section data-p="usage" hidden>
       <div class="head"><div><h2>Usage</h2><p class="sub">Who signed in, how long they were active and what they changed, with IP and rough place.</p></div></div>
       <div class="toolbar"><div class="periods" id="udays"><button class="pp" data-d="1">Today</button><button class="pp on" data-d="7">7 days</button><button class="pp" data-d="30">30 days</button><button class="pp" data-d="60">60 days</button></div>
@@ -114,5 +125,6 @@
 <div class="toast" id="toast"></div>
 </div>
 
-<script src="app.js?v=20261231d"></script>
+<script src="qrcode.js"></script>
+<script src="app.js?v=20261231f"></script>
 </body></html>

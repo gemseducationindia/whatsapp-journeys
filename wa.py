@@ -22,6 +22,8 @@ BASE = "https://gemseducation.m.frappe.cloud"
 ACC = "GEMS Education India - Production"
 PHONE_ID = "1468667646325693"
 LOGINS_URL = "https://raw.githubusercontent.com/gemseducationindia/gems-team-productivity/main/logins.json"
+AUDIT_LOGINS_URL = "https://raw.githubusercontent.com/gemseducationindia/gems-marketing-audit/main/logins.json"   # marketing agency logins
+WA_NUMBER = "917738797874"   # the CRM's WhatsApp API number
 REPO = os.environ.get("GITHUB_REPOSITORY", "gemseducationindia/whatsapp-journeys")
 STOP_WORDS = ("STOP", "UNSUBSCRIBE", "STOP ALL", "OPT OUT", "OPTOUT")
 DEFAULT_SETTINGS = {"master_switch": 0, "send_start": 9, "send_end": 19, "daily_cap": 1, "per_run": 150,
@@ -175,7 +177,7 @@ def _defaults(st):
     st = st or {}
     st.setdefault("settings", {})
     for k, v in DEFAULT_SETTINGS.items(): st["settings"].setdefault(k, v)
-    for k in ("journeys", "runs", "blasts", "optouts", "leads", "msgs", "deals", "done", "sync", "usage"): st.setdefault(k, {})
+    for k in ("journeys", "runs", "blasts", "optouts", "leads", "msgs", "deals", "done", "sync", "usage", "leadgen", "lg_leads", "lg_sent"): st.setdefault(k, {})
     st.setdefault("calls", [])
     return st
 
@@ -238,7 +240,7 @@ def sync(st):
     sy["leads"] = fmt(t0 - timedelta(minutes=2))
     since = sy.get("msgs") or fmt(t0 - timedelta(days=90))
     mf = ["name", "type", "status", "to", "from", "message", "template", "creation", "modified", "reference_doctype", "reference_name",
-          "bulk_message_reference", "owner", "content_type"]
+          "bulk_message_reference", "owner", "content_type", "flow_response"]
     msgs = crm_list("WhatsApp Message", mf, [["modified", ">=", since]])
     for m in msgs:
         st["msgs"][m["name"]] = {k: m.get(k) for k in mf if k not in ("name", "modified")}
@@ -549,6 +551,14 @@ def logins():
         else: continue
         v["pub"] = e["pub"]
         out[u] = v
+    # marketing agency logins (marketing audit site): Lead gen tab only, their own campuses only
+    f2 = os.environ.get("WA_AUDIT_LOGINS_FILE")
+    try: A = json.loads(open(f2).read() if f2 else urllib.request.urlopen(AUDIT_LOGINS_URL + "?t=" + str(int(time.time())), timeout=60).read())
+    except Exception: A = {}
+    for u, e in A.items():
+        c = e.get("campuses")
+        if not e.get("pub") or e.get("hub") or e.get("admin") or e.get("service") or u in out: continue
+        out[u] = {"role": "agency", "all": c == "all", "terrs": sorted(c) if isinstance(c, list) else [], "pub": e["pub"]}
     return out
 
 
@@ -562,7 +572,7 @@ def views(st, who):
     out = {}
     scopes = {"all": None}
     for u, v in who.items():
-        if not v["all"] and v["role"] != "counsellor": scopes["|".join(v["terrs"])] = v["terrs"]
+        if v["role"] == "campus": scopes["|".join(v["terrs"])] = v["terrs"]
     allterrs = sorted({l[2] for l in st["leads"].values() if l[2]})
     for key, terrs in scopes.items():
         ok = (lambda tr: True) if terrs is None else (lambda tr, T=set(terrs): tr in T)
@@ -727,13 +737,14 @@ def publish(st):
     boxes = []
     for key, view in V.items():
         if key == "all":
-            ks = {u: v["pub"] for u, v in who.items() if v["all"]}
+            ks = {u: v["pub"] for u, v in who.items() if v["role"] in ("admin", "all")}
             adm = {u: v["pub"] for u, v in who.items() if v["role"] == "admin"}
             boxes.append(seal(view, ks))
             cut = (datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=60)).strftime("%Y-%m-%dT")
             pname = {person_of(l[8]): l[8].split("@")[0] for l in st["leads"].values() if l[8]}
             boxes.append(seal({"access": [{"login": u[:16], "role": v["role"], "campuses": v["terrs"], "who": pname.get(v.get("person"), "") if v["role"] == "counsellor" else ""}
                                           for u, v in who.items()], "pat_set": bool(st.get("pat")),
+                               "leadgen": lg_view(st, None),
                                "usage": sorted([v for v in st.get("usage", {}).values() if v["at"] >= cut], key=lambda v: v["at"], reverse=True)}, adm))
         elif key.startswith("own:"):
             ks = {u: v["pub"] for u, v in who.items() if v["role"] == "counsellor" and v["person"] == key[4:]}
@@ -741,6 +752,11 @@ def publish(st):
         else:
             ks = {u: v["pub"] for u, v in who.items() if v["role"] == "campus" and "|".join(v["terrs"]) == key}
             boxes.append(seal(view, ks))
+    # agencies: lead gen only, one box per campus set
+    for key in sorted({"all" if v["all"] else "|".join(v["terrs"]) for v in who.values() if v["role"] == "agency"}):
+        ks = {u: v["pub"] for u, v in who.items() if v["role"] == "agency" and ("all" if v["all"] else "|".join(v["terrs"])) == key}
+        boxes.append(seal({"inbox": [], "lg_only": 1, "settings": {k: st["settings"][k] for k in DEFAULT_SETTINGS}, "rates": {}, "territories": sorted({l[2] for l in st["leads"].values() if l[2]}) if key == "all" else key.split("|"), "statuses": [],
+                           "leadgen": lg_view(st, None if key == "all" else key.split("|")), "done": st["done"], "at": fmt(now())}, ks))
     # the token that lets a login send clicks (a fine-grained GitHub token, Actions write on this repo only) + its login signature
     access = {}
     for u, v in who.items():
@@ -748,6 +764,167 @@ def publish(st):
     data = {"at": fmt(now()), "engine": engine_pub(), "boxes": boxes, "access": access, "done": {k: {"ok": d["ok"]} for k, d in st["done"].items()}}
     push_branch("wa-data", {"data.json": json.dumps(data, separators=(",", ":"))}, "data")
     say("published %d views, %d logins" % (len(V), len(who)))
+
+
+# ---------------- lead gen: WhatsApp Flows (forms inside WhatsApp) built on the page, answers to a Google Sheet ----------------
+LG_MAX = {"short": 20, "long": 20, "list": 20, "one": 30, "many": 30, "date": 40}   # Meta's label limits per component
+LG_TYPES = {"short": "TextInput", "long": "TextArea", "one": "RadioButtonsGroup", "many": "CheckboxGroup", "list": "Dropdown", "date": "DatePicker"}
+
+
+def lg_slug(x): return re.sub(r"[^a-z0-9]+", "_", str(x or "").lower()).strip("_")[:30] or "q"
+
+
+def lg_view(st, terrs):
+    out = []
+    for f in sorted(st["leadgen"].values(), key=lambda f: f["created"], reverse=True):
+        if f.get("deleted") or (terrs is not None and f["campus"] not in terrs): continue
+        leads = sorted([l for l in st["lg_leads"].values() if l["fid"] == f["id"]], key=lambda l: l["at"], reverse=True)
+        sent = [x for x in st["lg_sent"].values() if x["fid"] == f["id"]]
+        out.append({k: f.get(k) for k in ("id", "title", "campus", "code", "intro", "cta", "questions", "thanks", "status", "on", "by_name", "created", "modified", "error", "sources")}
+                   | {"sheet_set": bool(f.get("sheet_url")), "sheet_error": f.get("sheet_error", ""), "sent": len(sent), "n": len(leads),
+                      "today": sum(1 for l in leads if l["at"][:10] == fmt(now())[:10]), "leads": leads[:500]})
+    return out
+
+
+def lg_command(st, c, me, u, t):
+    a = c["action"]
+    def need(cond, msg):
+        if not cond: raise ValueError(msg)
+    def mine(campus): return me["role"] == "admin" or (me["role"] == "agency" and (me["all"] or campus in me["terrs"]))
+    need(me["role"] in ("admin", "agency"), "Lead gen is for admin and agency logins")
+    if a == "lg_save":
+        f = c["flow"]; fid = f.get("id") or secrets.token_hex(4)
+        old = st["leadgen"].get(fid)
+        need(mine(f.get("campus")) and (not old or mine(old["campus"])), "Not your campus")
+        qs = []
+        for q in (f.get("questions") or [])[:12]:
+            if not str(q.get("label") or "").strip(): continue
+            need(q.get("type") in LG_TYPES, "Unknown question type")
+            opts = [str(o).strip()[:30] for o in (q.get("options") or []) if str(o).strip()][:10]
+            need(q["type"] in ("short", "long", "date") or len(opts) >= 2, "Give at least 2 choices for: " + q["label"])
+            qs.append({"label": str(q["label"]).strip()[:LG_MAX[q["type"]]], "type": q["type"], "required": 1 if q.get("required") else 0, "options": opts})
+        need(qs, "Add at least one question")
+        live = old and old.get("status") == "Published"
+        if live: need(json.dumps(qs) == json.dumps(old["questions"]), "This form is live on WhatsApp: its questions are fixed. Use Duplicate to change them.")
+        code = old["code"] if old else (re.sub(r"[^A-Z0-9]", "", str(f.get("code") or "").upper())[:8] or "F" + fid[:4].upper())
+        need(not any(x["code"] == code and x["id"] != fid and not x.get("deleted") for x in st["leadgen"].values()), "That code is taken: pick another")
+        st["leadgen"][fid] = dict(old or {}, id=fid, title=str(f.get("title") or "Lead form")[:60], campus=f["campus"], code=code,
+                                  intro=str(f.get("intro") or "")[:900] or "Thank you for your interest in GEMS. Tap below to share a few details and our admissions team will call you.",
+                                  cta=str(f.get("cta") or "Share details")[:20], questions=qs, thanks=str(f.get("thanks") or "Thank you! Our admissions team will call you shortly.")[:80],
+                                  sources=[lg_slug(x).upper()[:10] for x in (f.get("sources") or []) if str(x).strip()][:12],
+                                  status=(old or {}).get("status", "Draft"), on=(old or {}).get("on", 0), by=(old or {}).get("by", u), by_name=(old or {}).get("by_name", c.get("name") or me["role"]),
+                                  created=(old or {}).get("created", fmt(t)), modified=fmt(t))
+        return True, fid
+    f = st["leadgen"].get(c.get("id")); need(f and not f.get("deleted"), "Form not found"); need(mine(f["campus"]), "Not your campus")
+    if a == "lg_delete":
+        f["deleted"], f["on"] = 1, 0; return True, "Deleted"
+    if a == "lg_sheet":
+        url = str(c.get("url") or "").strip()
+        if url: need(re.fullmatch(r"https://script\.google\.com/macros/s/[\w-]+/exec", url), "Paste the web app link that ends in /exec"); f["sheet_url"] = url; f["sheet_error"] = ""
+        err = lg_push(f, {"time": fmt(t), "flow": f["title"], "campus": f["campus"], "phone": "TEST", "source": "TEST", "answers": {q["label"]: "test" for q in f["questions"]}})
+        need(not err, "Saved, but the test row failed: " + err)
+        return True, "Test row sent"
+    if a == "lg_toggle":
+        need(me["role"] == "admin", "Only admin logins can switch a form on")
+        need(f.get("status") == "Published" or not c.get("on"), "Publish the form to WhatsApp first")
+        f["on"] = 1 if c.get("on") else 0
+        if f["on"]: f["on_at"] = fmt(t - timedelta(minutes=15))
+        return True, "Saved"
+    if a == "lg_publish":
+        need(f.get("status") != "Published", "Already published")
+        return lg_publish(st, f)
+    return False, "Unknown action"
+
+
+def lg_publish(st, f):
+    """One CRM 'WhatsApp Flow' doc: the CRM's WhatsApp app builds the Flow JSON, creates it on Meta and publishes it."""
+    screens, fields = [{"screen_id": "QUESTIONS", "screen_title": f["title"][:30], "terminal": 1, "layout_type": "SingleColumnLayout", "success_message": f["thanks"]}], []
+    fields.append({"screen": "QUESTIONS", "field_name": "intro", "field_type": "TextSubheading", "label": "Tell us a little about your child", "enabled": 1})
+    names = set()
+    for q in f["questions"]:
+        n = lg_slug(q["label"])
+        while n in names: n += "_x"
+        names.add(n); q["name"] = n
+        fd = {"screen": "QUESTIONS", "field_name": n, "field_type": LG_TYPES[q["type"]], "label": q["label"], "required": q["required"], "enabled": 1}
+        if q["options"]: fd["options"] = json.dumps([{"id": lg_slug(o) or str(i), "title": o} for i, o in enumerate(q["options"])])
+        fields.append(fd)
+    fields.append({"screen": "QUESTIONS", "field_name": "submit", "field_type": "Footer", "label": "Submit", "enabled": 1})
+    name = "gems_lead_" + f["code"].lower() + "_" + secrets.token_hex(2)
+    try:
+        d = crm_insert({"doctype": "WhatsApp Flow", "flow_name": name, "whatsapp_account": ACC, "category": "LEAD_GENERATION", "flow_cta": f["cta"],
+                        "description": f["title"], "data_api_version": "7.0", "screens": screens, "fields": fields})
+        f["crm_flow"] = d["name"]
+        for m in ("create_on_whatsapp", "publish_flow"):
+            crm("POST", "/api/method/run_doc_method", {"dt": "WhatsApp Flow", "dn": d["name"], "method": m})
+        f["status"], f["error"] = "Published", ""
+        return True, "Published"
+    except Exception as e:
+        f["error"] = str(e)[:300]
+        return False, "WhatsApp did not take the form: " + f["error"]
+
+
+def lg_push(f, row):
+    if not f.get("sheet_url"): return "no sheet"
+    try:
+        req = urllib.request.Request(f["sheet_url"], data=json.dumps(row).encode(), headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=40) as r: body = r.read(2000).decode("utf-8", "replace")
+        return "" if '"ok"' in body or "ok" in body.lower()[:40] else "the sheet answered: " + re.sub(r"<[^>]+>", " ", body)[:120]
+    except Exception as e:
+        return str(e)[:160]
+
+
+def lg_run(st):
+    """Reply to parents who sent a form's code with the form; collect submitted forms; copy them to each form's Google Sheet."""
+    t, sent = now(), 0
+    pl = lead_by_phone(st)
+    codes = {f["code"]: f for f in st["leadgen"].values() if f.get("on") and f.get("status") == "Published" and f.get("crm_flow") and not f.get("deleted")}
+    if codes:
+        rx = re.compile(r"\b(" + "|".join(map(re.escape, codes)) + r")(?:-([A-Z0-9_]{1,10}))?\b", re.I)
+        for k, m in sorted(st["msgs"].items(), key=lambda kv: kv[1].get("creation") or ""):
+            if m["type"] != "Incoming" or (m.get("content_type") or "text") != "text" or sent >= 100: continue
+            hit = rx.search(str(m.get("message") or "").upper())
+            if not hit: continue
+            f = codes[hit.group(1).upper()]; ph = msg_phone(m)
+            if not ph or (m.get("creation") or "") < f.get("on_at", "9") or (m.get("creation") or "") < fmt(t - timedelta(hours=23)) or ph in st["optouts"]: continue
+            key = f["id"] + ":" + ph
+            if key in st["lg_sent"] and st["lg_sent"][key]["at"] >= fmt(t - timedelta(hours=24)): continue
+            tok = "lg-" + f["id"] + "-" + (hit.group(2) or "").upper() + "-" + secrets.token_hex(3)
+            ln = pl.get(ph)
+            try:
+                crm_insert({"doctype": "WhatsApp Message", "type": "Outgoing", "to": "91" + ph, "content_type": "flow", "flow": f["crm_flow"], "flow_cta": f["cta"],
+                            "flow_token": tok, "message": f["intro"], "whatsapp_account": ACC, "bulk_message_reference": "wal:" + f["id"],
+                            "reference_doctype": "CRM Lead" if ln else None, "reference_name": ln})
+                st["lg_sent"][key] = {"fid": f["id"], "at": fmt(t), "src": (hit.group(2) or "").upper(), "tok": tok}; sent += 1
+            except Exception as e:
+                say("lead form send failed"); f["error"] = str(e)[:200]
+    # submitted forms
+    bytok = {x["tok"]: x for x in st["lg_sent"].values() if x.get("tok")}
+    got = 0
+    for k, m in st["msgs"].items():
+        if m["type"] != "Incoming" or m.get("content_type") != "flow" or k in st["lg_leads"]: continue
+        try: ans = json.loads(m.get("flow_response") or "{}")
+        except Exception: ans = {}
+        tok = str(ans.pop("flow_token", "") or ""); ph = msg_phone(m)
+        x = bytok.get(tok) or next((v for kk, v in st["lg_sent"].items() if kk.endswith(":" + ph)), None)
+        f = x and st["leadgen"].get(x["fid"])
+        if not f: continue
+        labels = {q.get("name") or lg_slug(q["label"]): q["label"] for q in f["questions"]}
+        opt = {(q.get("name") or lg_slug(q["label"])): {(lg_slug(o) or str(i)): o for i, o in enumerate(q["options"])} for q in f["questions"]}
+        val = lambda a, v: opt.get(a, {}).get(str(v), str(v))
+        nice = {labels.get(a, a): (", ".join(val(a, x) for x in v) if isinstance(v, list) else val(a, v)) for a, v in ans.items() if a not in ("intro", "submit")}
+        st["lg_leads"][k] = {"fid": f["id"], "at": (m.get("creation") or fmt(t))[:19], "phone": ph, "campus": f["campus"], "source": x.get("src", ""),
+                             "answers": nice, "lead": pl.get(ph) or "", "pushed": 0, "tries": 0}
+        got += 1
+    # copy to Google Sheets
+    pushed = 0
+    for k, l in st["lg_leads"].items():
+        f = st["leadgen"].get(l["fid"])
+        if l["pushed"] or not f or not f.get("sheet_url") or l["tries"] >= 6: continue
+        err = lg_push(f, {"time": l["at"], "flow": f["title"], "campus": l["campus"], "phone": "+91" + l["phone"], "source": l["source"], "answers": l["answers"]})
+        l["tries"] += 1
+        if err: f["sheet_error"] = err
+        else: l["pushed"] = 1; pushed += 1; f["sheet_error"] = ""
+    if sent or got or pushed: say("lead gen: %d forms sent, %d answers, %d rows to sheets" % (sent, got, pushed))
 
 
 # ---------------- clicks from the page ----------------
@@ -760,6 +937,9 @@ def command(st, c):
         else: return False, "This login can't make changes here"
     t, a = now(), c.get("action")
     edit = me["role"] in ("admin", "all")
+    if me["role"] == "agency" and a not in ("usage", "lg_save", "lg_publish", "lg_sheet", "lg_delete"): return False, "This login can use Lead gen only"
+    if me["role"] == "counsellor" and a not in ("usage", "reply", "pause", "optout"): return False, "Counsellor logins can use the Inbox only"
+    if a.startswith("lg_"): return lg_command(st, c, me, u, t)
     def need(cond, msg):
         if not cond: raise ValueError(msg)
     if a == "usage":
@@ -901,7 +1081,8 @@ def log_events(st, u, c, evs):
     return n
 
 
-SUMMARY = {"journey_save": "saved journey", "journey_toggle": "switched journey", "journey_delete": "deleted journey", "journey_enrol": "added parents to journey",
+SUMMARY = {"lg_save": "saved lead form", "lg_publish": "published lead form to WhatsApp", "lg_toggle": "switched lead form", "lg_sheet": "set lead form Google Sheet", "lg_delete": "deleted lead form",
+           "journey_save": "saved journey", "journey_toggle": "switched journey", "journey_delete": "deleted journey", "journey_enrol": "added parents to journey",
            "blast_create": "created WhatsApp blast", "blast_add": "added numbers to blast", "blast_status": "changed blast status", "reply": "replied in inbox",
            "pause": "paused/resumed journeys for a parent", "optout": "marked a parent opted out", "test": "sent a test message", "template_create": "submitted a template",
            "template_sync": "refreshed templates", "settings": "changed settings", "set_pat": "set the GitHub token"}
@@ -925,6 +1106,7 @@ def describe(st, c, ok, msg):
 def run():
     st = load_state()
     sync(st); template_buttons(st); meta_info(st)
+    lg_run(st)
     engine(st)
     st["last_engine"] = fmt(now())
     publish(save_state(st))
