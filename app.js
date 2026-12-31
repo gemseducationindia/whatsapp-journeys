@@ -114,27 +114,39 @@ async function api(action, data = {}) {
 const safe = (fn) => async (...a) => { try { return await fn(...a); } catch (e) { toast(e.message); } };
 
 // ---------------- sign in (same logins as the Reports Hub) ----------------
+// one session for every hub page on gemseducationindia.github.io: signing in on the Reports Hub signs in here too, and back
+const SESSION = "gems-productivity-session";
+const store = { get() { try { return JSON.parse(localStorage.getItem(SESSION)); } catch (e) { return null; } }, set(v) { try { localStorage.setItem(SESSION, JSON.stringify(v)); } catch (e) {} }, clear() { try { localStorage.removeItem(SESSION); } catch (e) {} } };
+const toB64 = (u) => { let x = ""; for (const c of new Uint8Array(u)) x += String.fromCharCode(c); return btoa(x); };
+async function unlock(uid, e, raw) {
+  const kek = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["decrypt"]);
+  const kb = b64(e.key);
+  const inner = JSON.parse(utf8(await crypto.subtle.decrypt({ name: "AES-GCM", iv: kb.slice(0, 12) }, kek, kb.slice(12))));
+  PK = await crypto.subtle.importKey("pkcs8", b64(inner.pk), OAEP, false, ["decrypt"]);
+  NAME = inner.name || "";
+  if (e.service || e.campuses === "counsellor") throw new Error("This login has no access to the WhatsApp portal");
+  UID = uid;
+  ME = { name: NAME, role: e.admin ? "admin" : (e.campuses === "all" || (e.campuses === "central" && e.manager)) ? "all" : "campus", scope: Array.isArray(e.campuses) ? e.campuses : "all" };
+}
 async function signIn(user, pass) {
   const uid = hex(await crypto.subtle.digest("SHA-256", enc("gems-productivity:" + user.trim().toLowerCase()))).slice(0, 32);
   const L = await (await fetch(LOGINS + "?t=" + Date.now(), { cache: "no-store" })).json();
   const e = L[uid]; if (!e) throw new Error("Username or password is wrong");
+  let raw;
   try {
     const base = await crypto.subtle.importKey("raw", enc(pass), "PBKDF2", false, ["deriveBits"]);
-    const raw = await crypto.subtle.deriveBits({ name: "PBKDF2", salt: b64(e.salt), iterations: e.iter, hash: "SHA-256" }, base, 256);
-    const kek = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["decrypt"]);
-    const kb = b64(e.key);
-    const inner = JSON.parse(utf8(await crypto.subtle.decrypt({ name: "AES-GCM", iv: kb.slice(0, 12) }, kek, kb.slice(12))));
-    PK = await crypto.subtle.importKey("pkcs8", b64(inner.pk), OAEP, false, ["decrypt"]);
-    NAME = inner.name || user.trim();
-  } catch (err) { throw new Error("Username or password is wrong"); }
-  if (e.service || e.campuses === "counsellor") throw new Error("This login has no access to the WhatsApp portal");
-  UID = uid;
-  ME = { name: NAME, role: e.admin ? "admin" : (e.campuses === "all" || (e.campuses === "central" && e.manager)) ? "all" : "campus", scope: Array.isArray(e.campuses) ? e.campuses : "all" };
+    raw = await crypto.subtle.deriveBits({ name: "PBKDF2", salt: b64(e.salt), iterations: e.iter, hash: "SHA-256" }, base, 256);
+    await unlock(uid, e, raw);
+  } catch (err) { throw new Error(/no access/.test(err.message) ? err.message : "Username or password is wrong"); }
+  if (!NAME) NAME = ME.name = user.trim();
   await loadData();
-  return user.trim();
+  store.set({ u: uid, k: toB64(raw) });
+  return NAME;
 }
 function signOut() {
-  if (ME) { USAGE.log("signout"); USAGE.flush(true); } PK = null; V = null; ME = null; UID = ""; ACCESS = null; $("#app").hidden = true; $("#gate").hidden = false; }
+  if (ME) { USAGE.log("signout"); USAGE.flush(true); }
+  store.clear(); PK = null; V = null; ME = null; UID = ""; ACCESS = null; $("#app").hidden = true; $("#gate").hidden = false;
+}
 $("#signin").addEventListener("submit", async (ev) => {
   ev.preventDefault(); $("#err").textContent = ""; const b = $("#go"); b.disabled = true; b.textContent = "Signing in…";
   try { const u = await signIn($("#user").value, $("#pass").value); $("#pass").value = ""; await start(u); }
@@ -566,5 +578,14 @@ loaders.usage = safe(async () => {
 function confirmBox(text) { return new Promise((res) => { $("#mbox").innerHTML = `<p style="margin:0">${esc(text)}</p><div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" data-r="0">Cancel</button><button class="btn dark" data-r="1">Yes, go ahead</button></div>`; $("#modal").hidden = false; $("#mbox").onclick = (e) => { const b = e.target.closest("[data-r]"); if (b) { $("#modal").hidden = true; res(b.dataset.r === "1"); } }; }); }
 function promptBox(text, ph) { return new Promise((res) => { $("#mbox").innerHTML = `<p style="margin:0">${esc(text)}</p><input id="pin" placeholder="${esc(ph)}" style="border:1px solid #D2D2D7;border-radius:9px;padding:9px 11px;font-size:16px"><div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" data-r="0">Cancel</button><button class="btn dark" data-r="1">Send</button></div>`; $("#modal").hidden = false; $("#pin").focus(); $("#mbox").onclick = (e) => { const b = e.target.closest("[data-r]"); if (b) { $("#modal").hidden = true; res(b.dataset.r === "1" ? $("#pin").value.trim() : ""); } }; }); }
 
-$("#gate").hidden = false; $("#user").focus();
+(async () => {   // still signed in (here or on the Reports Hub)?
+  const ss = store.get();
+  if (ss && ss.u && ss.k) {
+    try {
+      const L = await (await fetch(LOGINS + "?t=" + Date.now(), { cache: "no-store" })).json();
+      if (L[ss.u]) { await unlock(ss.u, L[ss.u], b64(ss.k)); await loadData(); await start(NAME || "Signed in"); return; }
+    } catch (e) { if (/no access/.test(e.message)) { $("#err").textContent = e.message; } }
+  }
+  $("#gate").hidden = false; $("#user").focus();
+})();
 })();
